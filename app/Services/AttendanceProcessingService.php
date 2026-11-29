@@ -853,6 +853,7 @@ Log::warning('resolveFirstLastPunch 8 :', [$first , $last]);
                 'leave_head_id'=>5,
                 'leave_policy_id'=>$row->leave_policy_id,
                 'fiscal_year'=> $fiscalYear,
+                'valid_until'=> "$fiscalYear-12-31", // like every other head's row
                 'created_user_id'=> $this->systemUserId,
                 'achived_this_year'=>1,
                 'current_balance'=>1
@@ -1223,36 +1224,101 @@ Log::warning('resolveFirstLastPunch 8 :', [$first , $last]);
     }
 
     /**
-     * Special Leave (SPL, 24) is approved in hr-admin-backend on an absent day (0 / 15) and kept in
-     * employee_special_leaves. Every job that rebuilds a day comes through here, so an approved SPL
-     * is re-applied when the day is still absent. Present, late or leave on the day wins over SPL.
+     * Special Leave is approved in hr-admin-backend and kept in employee_special_leaves (day_part 8 full, 4 1st half,
+     * 6 2nd half). Every job that rebuilds a day comes through here, so an approved SPL is re-applied:
+     * - full day on a still absent day (0 / 15, nothing worked or on leave) => 24 SPL
+     * - a half: its half absent code goes, 3 => 32 SPL(FH) Special Leave (1st Half), 5 => 33 SPL(SH) Special Leave (2nd Half).
+     *   On a day with nothing worked (0 / 15) the day first becomes 3 + 5, so the other half stays half absent.
+     * Present, late or leave on the day or half wins over SPL. An approved SPL that can no longer be applied
+     * (e.g. an incomplete in/out corrected to present) is removed and its days go back to the SPL balance.
      */
     private function applyApprovedSpecialLeave(int $employeeUserId, string $date, array $statuses): array
     {
         static $tableExists = null; // the table comes with hr-admin-backend's migration; never break attendance before it exists
+        static $hasDayPart = null;
         $absentCodes = [0, 15];
+        $halfAbsentCode = [4 => 3, 6 => 5];
+        $splCode = [4 => 32, 6 => 33];
 
-        if (!array_intersect($statuses, $absentCodes) || array_intersect($statuses, [1, 2, 8])) {
-            return $statuses;
-        }
         $tableExists ??= Schema::hasTable('employee_special_leaves');
         if (!$tableExists) {
             return $statuses;
         }
+        $hasDayPart ??= Schema::hasColumn('employee_special_leaves', 'day_part');
 
-        $approved = DB::table('employee_special_leaves')
+        // read even on a present day: that is when an approved SPL has to be taken back
+        $spls = DB::table('employee_special_leaves')
             ->where('employee_user_id', $employeeUserId)
             ->where('leave_date', $date)
             ->where('acceptance_status', 1) // approved
             ->whereNull('deleted_at')
-            ->exists();
-        if (!$approved) {
+            ->get(['id', $hasDayPart ? 'day_part' : DB::raw('8 as day_part')]);
+        if ($spls->isEmpty()) {
             return $statuses;
         }
+        $parts = $spls->map(fn ($spl) => (int) $spl->day_part)->all();
 
-        $statuses = array_values(array_diff($statuses, $absentCodes));
-        $statuses[] = 24; // Special Leave
+        $fullAbsent = array_intersect($statuses, $absentCodes) && !array_intersect($statuses, [1, 2, 8]);
+        if ($fullAbsent && in_array(8, $parts, true)) {
+            $statuses = array_values(array_diff($statuses, $absentCodes));
+            $statuses[] = 24; // Special Leave
+        } elseif ($halves = array_intersect([4, 6], $parts)) {
+            if ($fullAbsent) {
+                $statuses = array_merge(array_values(array_diff($statuses, $absentCodes)), [3, 5]);
+            }
+            foreach ($halves as $part) {
+                if (in_array($halfAbsentCode[$part], $statuses)) {
+                    $statuses = array_values(array_diff($statuses, [$halfAbsentCode[$part]]));
+                    $statuses[] = $splCode[$part];
+                }
+            }
+        }
+
+        $notApplied = $spls->filter(fn ($spl) => !in_array((int) $spl->day_part === 8 ? 24 : $splCode[(int) $spl->day_part], $statuses));
+        if ($notApplied->isNotEmpty()) {
+            $this->removeSpecialLeave($employeeUserId, $date, $notApplied);
+        }
         return $statuses;
+    }
+
+    // The day is no longer absent: the SPL rows are soft deleted and their days (full 1, half 0.5) go back to the
+    // SPL balance (leave head 3) of the day's fiscal year, the row hr-admin-backend charged on approval.
+    // shortcut: runs before the job writes the day; if that write then fails the next rebuild of the day still finds it present.
+    private function removeSpecialLeave(int $employeeUserId, string $date, Collection $spls): void
+    {
+        $now = date('Y-m-d H:i:s');
+        DB::transaction(function () use ($employeeUserId, $date, $spls, $now) {
+            $days = 0;
+            foreach ($spls as $spl) {
+                $removed = DB::table('employee_special_leaves')->where('id', $spl->id)->whereNull('deleted_at')->update([
+                    'deleted_at'     => $now,
+                    'deleted_by'     => $this->systemUserId,
+                    'action_remarks' => DB::raw("CONCAT(COALESCE(action_remarks, ''), ' [Removed on recalculation: the day is no longer absent]')"),
+                    'updated_at'     => $now,
+                ]);
+                $days += $removed ? ((int) $spl->day_part === 8 ? 1 : 0.5) : 0;
+            }
+            if (!$days) {
+                return;
+            }
+            $policyId = DB::table('employee_official_information')->where('employee_user_id', $employeeUserId)->whereNull('deleted_at')->value('leave_policy_id');
+            $balanceId = DB::table('employee_leave_balances')
+                ->where('employee_user_id', $employeeUserId)
+                ->where('leave_head_id', 3)
+                ->where('leave_policy_id', $policyId)
+                ->where('fiscal_year', (int) substr($date, 0, 4))
+                ->whereNull('deleted_at')
+                ->orderBy('id')
+                ->value('id');
+            if ($balanceId) {
+                DB::table('employee_leave_balances')->where('id', $balanceId)->update([
+                    'used'            => DB::raw("used - $days"),
+                    'current_balance' => DB::raw("current_balance + $days"),
+                    'updated_at'      => $now,
+                ]);
+            }
+            Log::info('Special leave removed on recalculation', ['employee_user_id' => $employeeUserId, 'date' => $date, 'ids' => $spls->pluck('id')->all(), 'days' => $days]);
+        });
     }
 
     private function makeRowKey(
