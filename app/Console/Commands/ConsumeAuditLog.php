@@ -107,6 +107,9 @@ class ConsumeAuditLog extends Command
             'request_length' => isset($e['request_length']) ? (int) $e['request_length'] : null,
             'request_body' => $nn($e['request_body'] ?? null),
             'response_body' => $nn($e['response_body'] ?? null),
+            // ACL decision from auth ("allow:granted:code" / "deny:missing_grant:code") and the row scope it gave
+            'acl_decision' => $nn($e['acl'] ?? null, 191),
+            'acl_scope' => $nn($e['acl_scope'] ?? null, 255),
         ];
     }
 }
