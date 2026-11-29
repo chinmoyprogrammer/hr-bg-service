@@ -217,7 +217,7 @@ class ProcessTempSalaryJob extends Job implements ShouldQueue
                 $late_deduction_policy = $user->hasOfficialInformation->hasLateDeductionPolicy;
                 $late_attendance_consideration_requests = $user->hasOfficialInformation->hasLateAttendanceConsiderationRequests?->first()->consider_days ?? 0;
                 $absentDays = $user->hasOfficialInformation->attendanceLogs?->whereIn('attendance_status', [0])->count() ?? 0; 
-                // half-day statuses: 3/5 = half absent, 4/6 = approved half leave
+                // half-day statuses: 3/5 = half absent, 4/6 = approved half leave, 32/33 = half Special Leave
                 $halfDayAbsentDays = 0; // punched days: the absent half is cut from the full Present day
                 $halfLeaveNoPunch  = 0; // no-punch days: each approved half leave is a paid half day
                 $halfAbsentNoPunch = 0; // no-punch days without status 0: absent half, for the summary only
@@ -225,7 +225,8 @@ class ProcessTempSalaryJob extends Job implements ShouldQueue
                     $st = $dayLogs->pluck('attendance_status')->map(fn ($s) => (int) $s);
                     $halfAbsent = $st->intersect([3, 5])->count();
                     if ($st->contains(1)) { $halfDayAbsentDays += $halfAbsent; continue; }
-                    $halfLeaveNoPunch += $st->intersect([4, 6])->count();
+                    // 32 / 33 = SPL(FH) / SPL(SH), a paid half like an approved half leave (on punched days the 3 / 5 is simply gone)
+                    $halfLeaveNoPunch += $st->intersect([4, 6, 32, 33])->count();
                     if (!$st->contains(0)) $halfAbsentNoPunch += $halfAbsent;
                 }
                 $weekendDays = $user->hasOfficialInformation->attendanceLogs?->whereIn('attendance_status', [17, 20])->count() ?? 0; 
