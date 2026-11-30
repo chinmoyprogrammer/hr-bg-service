@@ -1329,6 +1329,8 @@ Log::warning('resolveFirstLastPunch 8 :', [$first , $last]);
             }
             Log::info('Special leave removed on recalculation', ['employee_user_id' => $employeeUserId, 'date' => $date, 'ids' => $spls->pluck('id')->all(), 'days' => $days]);
         });
+        // the old ERP leave SPL-{id} goes too (after commit; a failure is only logged)
+        app(OldErpSpecialLeaveService::class)->remove($spls->pluck('id')->all());
     }
 
     // The SPL leave hr-admin-backend made on approval (head 3, remarks "[Special Leave SPL-...]") loses the same days;
