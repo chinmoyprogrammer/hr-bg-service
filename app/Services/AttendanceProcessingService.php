@@ -883,8 +883,10 @@ Log::warning('resolveFirstLastPunch 8 :', [$first , $last]);
             'employee_leave_balance_id' => $balanceStat?->id,
         ];
 
-        // Festival holiday cash incentive
-        if ($publicHoliday && $publicHoliday->holiday_type_id == 10) {
+        // Festival holiday duty: 1 day's pay on top of the CPL above (other holiday types earn CPL only).
+        // holiday_types has one festival_holiday row per year (10 = 2026, 40 = 2027 ...), so match by title.
+        // Only reached on approved duty days, so no cache (the service is a singleton in a long-running worker).
+        if ($publicHoliday && DB::table('holiday_types')->where('id', $publicHoliday->holiday_type_id)->where('title', 'festival_holiday')->exists()) {
             $result['payrollAccruedItems'][] = [
                 'employee_user_id'       => $row->employee_user_id,
                 'branch_id'              => $row->branch_id,
@@ -892,10 +894,11 @@ Log::warning('resolveFirstLastPunch 8 :', [$first , $last]);
                 'section_id'             => $row->section_id,
                 'sub_section_id'         => $row->sub_section_id,
                 'employee_attendance_id' => null,
-                'amount'                 => ($row->gross_salary / date('t')) * ($row->employeeOtPolicy->multiplier ?? 1) * 2,
+                // one day's gross, in the duty date's month (not the month the job runs)
+                'amount'                 => round($row->gross_salary / date('t', strtotime($date)), 2),
                 'type'                   => 8, // Festival Duty Allowance
-                'month'                  => date('m'),
-                'year'                   => date('Y'),
+                'month'                  => date('m', strtotime($date)),
+                'year'                   => date('Y', strtotime($date)),
                 'date'                   => $date,
                 'created_user_id'        => $this->systemUserId,
                 'created_at'             => $now,
