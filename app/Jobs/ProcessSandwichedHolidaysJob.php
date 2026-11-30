@@ -308,6 +308,10 @@ class ProcessSandwichedHolidaysJob extends Job implements ShouldQueue
             Log::info("Employee {$employeeUserId} was present on {$holiday->date}, skipping");
             return;
         }
+        if ($this->hasApprovedSpecialLeave($employeeUserId, $holiday->date)) {
+            Log::info("Employee {$employeeUserId} has approved special leave on {$holiday->date}, skipping");
+            return;
+        }
 
         $this->markDateAbsent($employee, $holiday->date);
         $resolvedDates[$holiday->date] = true;
@@ -424,6 +428,10 @@ class ProcessSandwichedHolidaysJob extends Job implements ShouldQueue
                     Log::info("Employee {$employeeUserId} has weekend duty on {$dateStr}, skipping");
                     continue;
                 }
+                if ($this->hasApprovedSpecialLeave($employeeUserId, $dateStr)) {
+                    Log::info("Employee {$employeeUserId} has approved special leave on {$dateStr}, skipping");
+                    continue;
+                }
                 $this->markDateAbsent($employee, $dateStr);
                 $resolvedDates[$dateStr] = true;
             }
@@ -518,6 +526,20 @@ class ProcessSandwichedHolidaysJob extends Job implements ShouldQueue
     private function wasPresent(string $dateStr, \Illuminate\Support\Collection $attendance): bool
     {
         return $this->hasStatus($dateStr, $attendance, self::PRESENT_STATUS_CODE);
+    }
+
+    /**
+     * markDateAbsent writes a plain Absent row (no AttendanceProcessingService), which would drop the SPL status of
+     * a day given as Special Leave while its SPL row stays approved and charged: such a day is never merged.
+     */
+    private function hasApprovedSpecialLeave(int $employeeUserId, string $dateStr): bool
+    {
+        return DB::table('employee_special_leaves')
+            ->where('employee_user_id', $employeeUserId)
+            ->where('leave_date', $dateStr)
+            ->where('acceptance_status', 1)
+            ->whereNull('deleted_at')
+            ->exists();
     }
 
     /**
