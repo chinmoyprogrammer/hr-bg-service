@@ -73,6 +73,8 @@ class ProcessSandwichedHolidaysJob extends Job implements ShouldQueue
     private const WEEKEND_HOLIDAY_TYPE_ID = 8;
     private const PRESENT_STATUS_CODE = 1;
     private const ABSENT_STATUS_CODE = 0;
+    // Outdoor Service: full, 1st half, 2nd half (hr-admin-backend OdsDayRules)
+    private const ODS_STATUS_CODES = [29, 30, 31];
 
     /**
      * @param array $payload
@@ -199,9 +201,15 @@ class ProcessSandwichedHolidaysJob extends Job implements ShouldQueue
         $bridged = $rows->filter(fn ($h) => $h->deleted_by !== null)->groupBy('date');
         Log::info('holidays raw: ', ['holidays' => $holidays]);
 
-        $attendance = EmployeeAttendance::with('employeeAttendanceStatusLog')
+        // Only active rows and logs: an approved ODS (or a correction) soft-deletes the
+        // day's old Absent log, and reading it would still merge the weekend beside it.
+        $attendance = EmployeeAttendance::with(['employeeAttendanceStatusLog' => function ($q) {
+                $q->whereNull('deleted_at');
+            }])
             ->where('employee_user_id', $employeeUserId)
+            ->whereNull('deleted_at')
             ->whereBetween('date', [$startDate->toDateString(), $endDate->toDateString()])
+            ->orderBy('id')
             ->get()
             ->keyBy('date');
 
@@ -521,6 +529,14 @@ class ProcessSandwichedHolidaysJob extends Job implements ShouldQueue
         // Today/future attendance is not final yet, so it never counts as Absent.
         if ($this->isOnOrAfterCutoff($dateStr)) {
             return false;
+        }
+
+        // An ODS (outdoor service) day is a working day even when a half of it is
+        // judged Absent, so it never sandwiches a weekend/holiday.
+        foreach (self::ODS_STATUS_CODES as $odsCode) {
+            if ($this->hasStatus($dateStr, $attendance, $odsCode)) {
+                return false;
+            }
         }
 
         return $this->hasStatus($dateStr, $attendance, self::ABSENT_STATUS_CODE);
