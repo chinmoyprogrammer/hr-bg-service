@@ -83,6 +83,15 @@ class AttendanceProcessingService
         $this->source = 'biometric';
         $this->remarks = null;
 
+        // A Special Leave (head 3) leave made from an approved SPL request shows through the request (24 / 32 / 33,
+        // see applyApprovedSpecialLeave), not as Leave (8 / 4 / 6); otherwise the request would look not applied.
+        $isSplLeaveDay = fn ($detail) => (int) $detail->leave_head_id === 3 && $detail->leave_date == $date;
+        if ($leaveApplicationDetails?->contains($isSplLeaveDay)
+            && DB::table('employee_special_leaves')->where('employee_user_id', $row->employee_user_id)->where('leave_date', $date)
+                ->where('acceptance_status', 1)->whereNull('deleted_at')->exists()) {
+            $leaveApplicationDetails = $leaveApplicationDetails->reject($isSplLeaveDay);
+        }
+
         // ── Manual punch override ─────────────────────────────────────────────────
         if ($manualPunch) {
             $outDate = $manualPunch['out_date'] ?? $date;
@@ -1304,6 +1313,7 @@ Log::warning('resolveFirstLastPunch 8 :', [$first , $last]);
             if (!$days) {
                 return;
             }
+            $this->removeSpecialLeaveLeaveDays($employeeUserId, $date, $spls, $now);
             $policyId = DB::table('employee_official_information')->where('employee_user_id', $employeeUserId)->whereNull('deleted_at')->value('leave_policy_id');
             $balanceId = DB::table('employee_leave_balances')
                 ->where('employee_user_id', $employeeUserId)
@@ -1322,6 +1332,40 @@ Log::warning('resolveFirstLastPunch 8 :', [$first , $last]);
             }
             Log::info('Special leave removed on recalculation', ['employee_user_id' => $employeeUserId, 'date' => $date, 'ids' => $spls->pluck('id')->all(), 'days' => $days]);
         });
+        // the old ERP leave SPL-{id} goes too (after commit; a failure is only logged)
+        app(OldErpSpecialLeaveService::class)->remove($spls->pluck('id')->all());
+    }
+
+    // The SPL leave hr-admin-backend made on approval (head 3, remarks "[Special Leave SPL-...]") loses the same days;
+    // a leave with no day left is soft deleted. Its balance is not touched here: removeSpecialLeave gives it back once.
+    private function removeSpecialLeaveLeaveDays(int $employeeUserId, string $date, Collection $spls, string $now): void
+    {
+        $details = DB::table('leave_application_details as d')
+            ->join('leave_applications as l', 'l.id', '=', 'd.leave_application_id')
+            ->where('d.employee_user_id', $employeeUserId)
+            ->where('d.leave_date', $date)
+            ->where('d.leave_head_id', 3)
+            ->whereIn('d.first_second_half', $spls->pluck('day_part')->map(fn ($part) => (int) $part)->all())
+            ->where('l.remarks', 'like', '[Special Leave %')
+            ->whereNull('d.deleted_at')->whereNull('l.deleted_at')
+            ->get(['d.id', 'd.leave_application_id', 'd.first_second_half']);
+
+        foreach ($details as $detail) {
+            DB::table('leave_application_details')->where('id', $detail->id)->update(['deleted_at' => $now, 'deleted_by' => $this->systemUserId]);
+            $leaveDays = (int) $detail->first_second_half === 8 ? 1 : 0.5;
+            DB::table('leave_applications')->where('id', $detail->leave_application_id)->update([
+                'applied_days' => DB::raw("applied_days - $leaveDays"),
+                'updated_at'   => $now,
+            ]);
+            $left = DB::table('leave_application_details')->where('leave_application_id', $detail->leave_application_id)->whereNull('deleted_at')->exists();
+            if (!$left) {
+                DB::table('leave_applications')->where('id', $detail->leave_application_id)->update([
+                    'deleted_at' => $now,
+                    'deleted_by' => $this->systemUserId,
+                    'remarks'    => DB::raw("CONCAT(remarks, ' [Removed on recalculation: the day is no longer absent]')"),
+                ]);
+            }
+        }
     }
 
     private function makeRowKey(

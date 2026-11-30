@@ -78,6 +78,16 @@ class ProcessTempSalaryJob extends Job implements ShouldQueue
             ->groupBy('employee_user_id')
             ->map(fn ($rows) => $rows->pluck('value', 'type'));
 
+        // employees whose meal count (type 28) HR typed on Attendance Summary Manual (fixed attendance);
+        // every other count comes from hr-admin Meal Manage
+        $manualMealUsers = DB::table('payroll_attendance_summary_values')
+            ->where('year', (int) $generateYear)
+            ->where('month', (int) $generateMonth)
+            ->where('type', '28')
+            ->where('generated_by', 'manual')
+            ->pluck('employee_user_id')
+            ->flip();
+
         // loan / pf_loan / advance installments due this month, grouped by employee.
         // Read from the repayment schedule (hr-admin LoanService owns it), so carried
         // amounts, reschedules, waivers and a smaller last installment are honoured.
@@ -194,7 +204,7 @@ class ProcessTempSalaryJob extends Job implements ShouldQueue
             $userQuery->whereIn('id', $payload['employeeIds']);
         }
         $userQuery->lazy()
-            ->each(function ($user) use (&$PayrollPreSalarySheetDeduction, &$PayrollSalaryAdvanceLoanNOtherInstallment, &$PayrollSalarySheetHeadsTemp, $payload, &$EmployeePfContribution, &$PayrollSalarySheetTemp, &$PayrollAttendanceSummaryValues,$meal_rate, $summaryByUser, $dueLoanRowsByUser, $pausedPrKeys, $othersDeductionsByUser) {
+            ->each(function ($user) use (&$PayrollPreSalarySheetDeduction, &$PayrollSalaryAdvanceLoanNOtherInstallment, &$PayrollSalarySheetHeadsTemp, $payload, &$EmployeePfContribution, &$PayrollSalarySheetTemp, &$PayrollAttendanceSummaryValues,$meal_rate, $summaryByUser, $manualMealUsers, $dueLoanRowsByUser, $pausedPrKeys, $othersDeductionsByUser) {
                 $total_earning = $total_deductable = $net_salary_payable = 0;
                 $generateMonth = date('n', strtotime($payload['salary_calculate_month_year']));
                 $generateYear  = date('Y', strtotime($payload['salary_calculate_month_year']));
@@ -389,8 +399,13 @@ class ProcessTempSalaryJob extends Job implements ShouldQueue
 
                 //... calculate meal deductions
                 $total_meal_cost_this_month = 0;
-                // meal count (summary type 28) already nets meal pauses + weekend duty
-                if ($mealCount > 0 && $user->hasOfficialInformation->is_mealable == 1 && $user->hasOfficialInformation->is_free_meal == 0) {
+                // meal count (summary type 28) already nets meal pauses + weekend duty.
+                // A Meal Manage count already leaves out free days and days without the meal facility, so it is
+                // charged as it is: turning the meal off / free after the month does not undo meals eaten in it.
+                // A manual count (fixed attendance) is charged only for a mealable, non-free employee.
+                $mealCharged = !$manualMealUsers->has($user->id)
+                    || ($user->hasOfficialInformation->is_mealable == 1 && $user->hasOfficialInformation->is_free_meal == 0);
+                if ($mealCount > 0 && $mealCharged) {
                     $meal_rate = $user->hasOfficialInformation->per_meal_cost == 0 || $user->hasOfficialInformation->per_meal_cost == null ? $meal_rate : $user->hasOfficialInformation->per_meal_cost;
 
                     $total_meal_cost_this_month = $mealCount * $meal_rate;
