@@ -357,7 +357,7 @@ class AttendanceProcessingService
                     'status' => 0,
                     'login_eligibility' => 0,
                 ];
-                \App\Models\User::where('employee_user_id', $row->employee_user_id)->update($separationApplicationInsertData);
+                \App\Models\User::where('id', $row->employee_user_id)->update($separationApplicationInsertData);
                 // update the separation application status
                 $separationApplication->update([
                     'status' => 'Approved',
