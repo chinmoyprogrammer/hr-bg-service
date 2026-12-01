@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\EmployeeAttendance;
 use App\Models\EmployeeAttendanceStatusLog;
+use App\Models\EmployeeLeaveAchieveLog;
 use App\Models\EmployeeLeaveBalance;
 use App\Models\LateAttendanceRecord;
 use App\Models\LateAttendanceRecordDetail;
@@ -842,55 +843,68 @@ Log::warning('resolveFirstLastPunch 8 :', [$first , $last]);
         }
 
         // Grant compensatory leave: one day per duty day, in the duty date's fiscal year (not the processing year).
-        // A recalculation first takes back the deleted days' achieve logs (current_balance and achived_this_year),
-        // so adding 1 here never counts a day twice.
-        $fiscalYear = date('Y', strtotime($date));
-        // same row the leave apply looks up (LeaveController::findLeaveBalance): the employee's current policy,
-        // not deleted. A hard-coded policy 4 here gave "Leave balance not found" on CPL apply.
-        $employeeLeaveBalance = EmployeeLeaveBalance::where('employee_user_id', $row->employee_user_id)
+        // A recalculation first takes back the deleted days' open achieve logs (current_balance and achived_this_year).
+        // A day already used (taken as leave, held for or paid by encashment) survives the recalculation, so it is
+        // the one CPL day of this date: grant nothing again (the festival allowance below is still re-added).
+        $alreadyEarned = EmployeeLeaveAchieveLog::where('employee_user_id', $row->employee_user_id)
             ->where('leave_head_id', 5)
-            ->where('leave_policy_id', $row->leave_policy_id)
-            ->where('fiscal_year', $fiscalYear)
+            ->where('earned_date', $date)
             ->whereNull('deleted_at')
-            ->orderBy('id')
-            ->first();
+            ->exists();
+        $balanceStat = null;
+        if (!$alreadyEarned) {
+            $fiscalYear = date('Y', strtotime($date));
+            // same row the leave apply looks up (LeaveController::findLeaveBalance): the employee's current policy,
+            // not deleted. A hard-coded policy 4 here gave "Leave balance not found" on CPL apply.
+            $employeeLeaveBalance = EmployeeLeaveBalance::where('employee_user_id', $row->employee_user_id)
+                ->where('leave_head_id', 5)
+                ->where('leave_policy_id', $row->leave_policy_id)
+                ->where('fiscal_year', $fiscalYear)
+                ->whereNull('deleted_at')
+                ->orderBy('id')
+                ->first();
 
-        if(!$employeeLeaveBalance){
-            // keep the new row: its id goes on the leave achieve log (NOT NULL) and gives status 18
-            $employeeLeaveBalance = EmployeeLeaveBalance::create([
-                'employee_user_id'=>$row->employee_user_id,
-                'leave_head_id'=>5,
-                'leave_policy_id'=>$row->leave_policy_id,
-                'fiscal_year'=> $fiscalYear,
-                'valid_until'=> "$fiscalYear-12-31", // like every other head's row
-                'created_user_id'=> $this->systemUserId,
-                'achived_this_year'=>1,
-                'current_balance'=>1
-            ]);
-        }else{
-            $employeeLeaveBalance->increment('achived_this_year', 1, [
-                'current_balance' => DB::raw('current_balance + 1'),
-            ]);
-        }
+            if(!$employeeLeaveBalance){
+                // keep the new row: its id goes on the leave achieve log (NOT NULL) and gives status 18
+                $employeeLeaveBalance = EmployeeLeaveBalance::create([
+                    'employee_user_id'=>$row->employee_user_id,
+                    'leave_head_id'=>5,
+                    'leave_policy_id'=>$row->leave_policy_id,
+                    'fiscal_year'=> $fiscalYear,
+                    'valid_until'=> "$fiscalYear-12-31", // like every other head's row
+                    'created_user_id'=> $this->systemUserId,
+                    'achived_this_year'=>1,
+                    'current_balance'=>1
+                ]);
+            }else{
+                $employeeLeaveBalance->increment('achived_this_year', 1, [
+                    'current_balance' => DB::raw('current_balance + 1'),
+                ]);
+            }
 
-        $balanceStat = $employeeLeaveBalance;
+            $balanceStat = $employeeLeaveBalance;
 
-        $validityDays   = optional(
-            $row->hasLeavePolicyDetail->where('leave_head_id', 5)->first()
-        )->leave_avail_validity_days ?? 0;
-        $leaveValidity  = date('Y-m-d', strtotime($date . " +$validityDays days"));
+            $validityDays   = optional(
+                $row->hasLeavePolicyDetail->where('leave_head_id', 5)->first()
+            )->leave_avail_validity_days ?? 0;
+            // 0 = no limit (the column is NOT NULL); date + 0 would expire the day on the day it is earned
+            $leaveValidity  = $validityDays > 0 ? date('Y-m-d', strtotime($date . " +$validityDays days")) : '9999-12-31';
+            $holidayName    = trim((string) (($publicHoliday ?? $empHoliday)->name ?? ''));
 
-        $result['leaveAchieveLogs'][] = [
-            'leave_head_id'             => 5,
-            'validity_date'             => $leaveValidity,
-            'employee_attendance_id'    => null, // filled after bulk insert
-            'leave_count'               => 1,
-            'leave_final_destination'   => 'Compensatory leave earned from Festival Holiday duty',
-            'created_user_id'           => $this->systemUserId,
-            'created_at'                => $now,
-            'employee_user_id'          => $row->employee_user_id,
-            'employee_leave_balance_id' => $balanceStat?->id,
-        ];
+            $result['leaveAchieveLogs'][] = [
+                'leave_head_id'             => 5,
+                'earned_date'               => $date,
+                'reason'                    => ($holidayName !== '' ? $holidayName : 'Holiday') . ' duty',
+                'validity_date'             => $leaveValidity,
+                'employee_attendance_id'    => null, // filled after bulk insert
+                'leave_count'               => 1,
+                'leave_final_destination'   => 0, // open: not yet taken as leave or encashed
+                'created_user_id'           => $this->systemUserId,
+                'created_at'                => $now,
+                'employee_user_id'          => $row->employee_user_id,
+                'employee_leave_balance_id' => $balanceStat?->id,
+            ];
+        } // !$alreadyEarned
 
         // Festival holiday duty: 1 day's pay on top of the CPL above (other holiday types earn CPL only).
         // holiday_types has one festival_holiday row per year (10 = 2026, 40 = 2027 ...), so match by title.
@@ -914,7 +928,7 @@ Log::warning('resolveFirstLastPunch 8 :', [$first , $last]);
             ];
         }
 
-        if ($balanceStat) {
+        if ($balanceStat || $alreadyEarned) {
             $statusesForLog[] = 18; // Compensation Leave Earned
         }
     }

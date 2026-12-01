@@ -188,7 +188,7 @@ class AbsentBridgeRestoreService
         $attendanceIds = $existing->pluck('id');
         if ($attendanceIds->isNotEmpty()) {
             EmployeeAttendanceStatusLog::whereIn('employee_attendance_id', $attendanceIds)->delete();
-            EmployeeLeaveAchieveLog::whereIn('employee_attendance_id', $attendanceIds)->delete();
+            EmployeeLeaveAchieveLog::releaseForAttendance($attendanceIds); // open CPL days taken back, used ones kept
             PayrollAccruedAllowanceIncome::whereIn('employee_attendance_id', $attendanceIds)->delete();
             EmployeeAttendance::whereIn('id', $attendanceIds)->delete();
         }

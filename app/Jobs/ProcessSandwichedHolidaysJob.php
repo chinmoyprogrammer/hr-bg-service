@@ -641,7 +641,7 @@ class ProcessSandwichedHolidaysJob extends Job implements ShouldQueue
         }
 
         EmployeeAttendanceStatusLog::whereIn('employee_attendance_id', $attendanceIds)->delete();
-        EmployeeLeaveAchieveLog::whereIn('employee_attendance_id', $attendanceIds)->delete();
+        EmployeeLeaveAchieveLog::releaseForAttendance($attendanceIds); // open CPL days taken back, used ones kept
         EmployeeAttendance::whereIn('id', $attendanceIds)->delete();
 
         Log::debug("Deleted existing attendance for employee {$employeeUserId} on {$date}");

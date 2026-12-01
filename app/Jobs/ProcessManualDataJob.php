@@ -190,22 +190,12 @@ class ProcessManualDataJob extends Job implements ShouldQueue
             ->pluck('id');
 
         if ($attRecordIds->isNotEmpty()) {
-            $totalLeaveAchieved = EmployeeLeaveAchieveLog::whereIn('employee_attendance_id', $attRecordIds)
-                ->selectRaw('SUM(leave_count) as leave_count, employee_leave_balance_id')
-                ->groupBy('employee_leave_balance_id')
-                ->whereNull('deleted_at')
-                ->get();
-
-            foreach ($totalLeaveAchieved as $item) {
-                EmployeeLeaveBalance::where('id', $item->employee_leave_balance_id)
-                    ->whereNull('deleted_at')
-                    ->decrement('current_balance', $item->leave_count, ['achived_this_year' => DB::raw('achived_this_year - ' . (float) $item->leave_count)]); // undo the grant: both columns
-            }
+            // open CPL days are taken back and deleted; days already used stay
+            EmployeeLeaveAchieveLog::releaseForAttendance($attRecordIds);
 
             EmployeeAttendanceStatusLog::whereIn('employee_attendance_id', $attRecordIds)->delete();
             ManualAttendanceRecord::whereIn('employee_attendance_id', $attRecordIds)->delete();
             PayrollAccruedAllowanceIncome::whereIn('employee_attendance_id', $attRecordIds)->delete();
-            EmployeeLeaveAchieveLog::whereIn('employee_attendance_id', $attRecordIds)->delete();
             EmployeeAttendance::whereIn('id', $attRecordIds)->delete();
 
             $officialInfos->load(['lateDays' => fn($q) => $q
