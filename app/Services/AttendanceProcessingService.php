@@ -62,7 +62,8 @@ class AttendanceProcessingService
         ?int        $createdUserId = null
     ): array {
 
-        $this->systemUserId = $createdUserId ?? $this->systemUserId;
+        // Singleton: reset every call, or a manual run's user id leaks into later system runs
+        $this->systemUserId = $createdUserId ?? (int) env('SYSTEM_USER_ID', 566);
 
         Log::info('Attendance processing started for employee:', ['employee_user_id' => $row->employee_user_id, 'date' => $date]);
         $this->isAbsentInFirstHalf = false;
@@ -356,7 +357,7 @@ class AttendanceProcessingService
                     'status' => 0,
                     'login_eligibility' => 0,
                 ];
-                \App\Models\User::where('employee_user_id', $row->employee_user_id)->update($separationApplicationInsertData);
+                \App\Models\User::where('id', $row->employee_user_id)->update($separationApplicationInsertData);
                 // update the separation application status
                 $separationApplication->update([
                     'status' => 'Approved',
