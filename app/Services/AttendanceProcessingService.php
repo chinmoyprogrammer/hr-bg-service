@@ -365,8 +365,12 @@ class AttendanceProcessingService
                     'approve_reject_date' => date('Y-m-d'),
                     'employee_status_updated' => 1,
                 ]);
+                try{
                 // deactivate the employee from ZKBio
                 deactivateEmployeeFromDevice($row->emp_code_old == 0 ? $row->emp_code_old : $row->emp_code);
+                }catch(\Exception $e){
+                    Log::error('deactivateEmployeeFromDevice error', ['deactivateEmployeeFromDevice'=>$e]);
+                }
             }
         }
 
