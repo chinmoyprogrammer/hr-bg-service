@@ -250,6 +250,18 @@ class AttendanceProcessingService
 
         //dd('--->>>>',$first, $last, $lastBeforeCutoff,'<<<<----');
         Log::info('first after resolveFirstLastPunch:', ['first'=>$first, 'last'=>$last, 'lastBeforeCutoff'=>$lastBeforeCutoff]);
+
+        // Approved full-day leave wins over any punch (decision 2026-12-01): the day is Leave (8) only, times kept;
+        // no present / late / absent / early out / holiday duty / OT. Holiday / weekend still wins over the leave.
+        // To count the day as worked, the leave has to be deleted or reversed.
+        $fullDayLeave = (!$publicHoliday && !$empHoliday)
+            ? $leaveApplicationDetails?->where('first_second_half', 8)->firstWhere('leave_date', $date)
+            : null;
+        if ($fullDayLeave) {
+            $this->leave_application_id = $fullDayLeave->leave_application_id;
+            $statusesForLog = [8];
+            $result['payrollAccruedItems'] = []; // no night duty allowance (handleOvernightCheckout... above)
+        } else {
         $this->applyHolidayDutyStatuses(
             $row, $date, $publicHoliday, $empHoliday, $holidayDutyRequisitions,
             $statusesForLog, $result, $now, $first
@@ -298,6 +310,7 @@ class AttendanceProcessingService
                 }
             }
         }
+        } // end full-day leave
 
         // ── OT calculation ────
         $transferedToOTStatus = false;
