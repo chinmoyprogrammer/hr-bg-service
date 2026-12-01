@@ -65,7 +65,6 @@ class AttendanceProcessingService
         // Singleton: reset every call, or a manual run's user id leaks into later system runs
         $this->systemUserId = $createdUserId ?? (int) env('SYSTEM_USER_ID', 566);
 
-        Log::info('Attendance processing started for employee:', ['employee_user_id' => $row->employee_user_id, 'date' => $date]);
         $this->isAbsentInFirstHalf = false;
         $this->manualOutOnly = false;
         $this->leave_application_id = null;
@@ -114,7 +113,6 @@ class AttendanceProcessingService
             $this->remarks = $manualPunch['remarks'] ?? null;
         }
 
-        Log::warning('tempAtt:', ['tempAtt employeeAttendanceTemps:'=>$row->employeeAttendanceTemps]);
 
         $now = date('Y-m-d H:i:s');
 
@@ -126,7 +124,6 @@ class AttendanceProcessingService
             'leaveAchieveLogs'    => [],
             'skip'                => false,
         ];
-        Log::warning('shift:', ['employee shift object'=>$shift]);
 
         if ($row->joining_date && strtotime($date) < strtotime($row->joining_date)) {
             Log::warning('Attendance processing skipped because employee joined after this date.', [
@@ -165,7 +162,6 @@ class AttendanceProcessingService
         // pre-pass in PreviousDayOutPunchUpdateService, before this service is called.
         // This service only ever handles a single day's own attendance.
         [$first, $last, $lastBeforeCutoff] = $this->resolveFirstLastPunch($row, $date, $shift);
-        Log::info('first after resolveFirstLastPunch:', ['first'=>$first, 'last'=>$last, 'lastBeforeCutoff'=>$lastBeforeCutoff]);
 
         // ── Manual/corrected entries: bypass the cutoff-window heuristic ──────────
         // resolveFirstLastPunch() exists to disambiguate NOISY multi-punch biometric
@@ -177,7 +173,6 @@ class AttendanceProcessingService
         // first/last directly from the submission instead, for both shift types.
         if ($manualPunch) {
             [$first, $last, $lastBeforeCutoff] = $this->resolveManualFirstLast($manualPunch, $date);
-            Log::info('first/last overridden from manual submission:', ['first'=>$first, 'last'=>$last]);
         }
 
         // ── No punches at all: absent / leave / holiday ───────────────────────────
@@ -185,13 +180,6 @@ class AttendanceProcessingService
             // A date whose only punch was consumed by PreviousDayOutPunchUpdateService as
             // the previous day's night checkout is treated like any no-punch day (Absent /
             // leave / holiday). The 12/13 already sits on the previous day's row.
-            Log::info('AttendanceProcessingService treating as absent: no first punch after cutoff', [
-                'employee_user_id' => $row->employee_user_id ?? null,
-                'emp_code' => $row->emp_code ?? null,
-                'date' => $date,
-                'last_before_cutoff' => $lastBeforeCutoff->punch_datetime ?? null,
-                'is_overnight' => (int) ($shift->is_overnight ?? 0),
-            ]);
             $statusesForLog = $this->resolveAbsentStatuses(
                 $date, $leaveApplicationDetails, $publicHoliday, $empHoliday
             );
@@ -204,14 +192,11 @@ class AttendanceProcessingService
             $result['statusLogs'] = $this->buildStatusLogRows(
                 $row->employee_user_id, $date, $now, $statusesForLog
             );
-            Log::info('after buildStatusLogRows:', ['statusLogs'=>$result['statusLogs']]);
             // Still build a bare attendance row so the date is recorded
             $result['attendance'] = $this->buildAttendanceRow(
                 $row, $date, $shift, null, null, null, false, $publicHoliday, $empHoliday, 0, $now
             );
-            Log::info('after buildAttendanceRow:', ['attendance'=>$result['attendance']]);
             $result['rowKey'] = $this->makeRowKey($row->emp_code, $row->employee_user_id, $date, null, null, $now);
-            Log::info('after makeRowKey:', ['rowKey'=>$result['rowKey']]);
             //Log::warning('Debug attendance:', ['attendance'=>$result['attendance']]);
             return $result;
         }
@@ -225,11 +210,9 @@ class AttendanceProcessingService
             // defer it to "resolved on next day" the way the biometric cron flow does.
             $outDate = $last ? Carbon::parse($last->punch_datetime)->format('Y-m-d') : null;
         }
-        Log::warning('before overnight shift', [$result]);
         if($this->isManual==1 || $this->isCorrected==1){
             $this->handleOvernightCheckoutForNormalShiftManualOrCurrection($row,$date,$outDate,$shift,$first,$last,$statusesForLog,
             $result,$now);
-            Log::info('after handleOvernightCheckoutForNormalShift check', [$result]);
         }
         
 
@@ -237,7 +220,6 @@ class AttendanceProcessingService
         // Removed: the previous-day checkout update + current-day skip for night
         // shifts is now performed by PreviousDayOutPunchUpdateService (pre-pass).
         // The caller skips such dates via the skip-keys returned by that service.
-        Log::warning('after overnight shift', [$result]);
         // ── Shift defaults ────────────────────────────────────────────────────────
         $shiftStart = $shift->clock_in      ?? '09:00:00';
         $shiftEnd   = $shift->clock_out     ?? '18:00:00';
@@ -250,7 +232,6 @@ class AttendanceProcessingService
         $outDate = $last  ? Carbon::parse($last->punch_datetime)->format('Y-m-d')  : null;
 
         //dd('--->>>>',$first, $last, $lastBeforeCutoff,'<<<<----');
-        Log::info('first after resolveFirstLastPunch:', ['first'=>$first, 'last'=>$last, 'lastBeforeCutoff'=>$lastBeforeCutoff]);
 
         // Approved full-day leave wins over any punch (decision 2026-12-01): the day is Leave (8) only, times kept;
         // no present / late / absent / early out / holiday duty / OT. Holiday / weekend still wins over the leave.
@@ -333,8 +314,6 @@ class AttendanceProcessingService
         $rowKey = $this->makeRowKey($row->emp_code, $row->employee_user_id, $date, $inTime, $outTime, $now);
 
         // ── Assemble result ───────────────────────────────────────────────────────
-        Log::info('before assemble result', [$row, $date, $shift, $inTime, $outDate, $outTime,
-            $transferedToOTStatus, $publicHoliday, $empHoliday, $isJoin, $now, $workingHours]);
         $result['rowKey']    = $rowKey;
         $result['attendance'] = $this->buildAttendanceRow(
             $row, $date, $shift, $inTime, $outDate, $outTime,
@@ -386,15 +365,12 @@ class AttendanceProcessingService
 
     private function resolveFirstLastPunch(object $row, string $date, ?object $shift): array
     {
-        Log::warning('resolveFirstLastPunch:9999', ['resolveFirstLastPunch'=>$row]);
         if (!$shift || $row->employeeAttendanceTemps->isEmpty()) {
             return [null, null, null];
         }
-Log::warning('resolveFirstLastPunch 1 :', ['resolveFirstLastPunch'=>$row]);
         // Build a window for the check-in period
         $start = Carbon::parse($date.' '.$shift->start_check_in_time);
         $end   = Carbon::parse($date.' '.$shift->end_check_in_time);
-Log::warning('resolveFirstLastPunch 2 :', ['resolveFirstLastPunch'=>$row]);
         // Split punches by a fixed 05:00 cutoff:
         // - keep punches at/after 05:00:00 for normal first/last selection
         // - from 00:00:00 to 04:59:59 keep only the latest one
@@ -418,18 +394,15 @@ Log::warning('resolveFirstLastPunch 2 :', ['resolveFirstLastPunch'=>$row]);
             return [null, null, null];
         }
 
-         Log::warning('resolveFirstLastPunch 3 :', ['resolveFirstLastPunch'=>$row]);
 
         $cutoffTime = $shift->start_check_in_time;
 
         $beforeCutoff = $temps->filter(function ($t) use ($cutoffTime) {
             return Carbon::parse($t->punch_datetime)->format('H:i:s') < $cutoffTime;
         })->values();
-Log::warning('resolveFirstLastPunch 4 :', ['resolveFirstLastPunch'=>$row]);
         $afterCutoff = $temps->filter(function ($t) use ($cutoffTime) {
             return Carbon::parse($t->punch_datetime)->format('H:i:s') >= $cutoffTime;
         })->values();
-Log::warning('resolveFirstLastPunch 5 :', ['resolveFirstLastPunch'=>$row]);
         $checkInWindowPunches = $afterCutoff->filter(function ($t) use ($start, $end) {
             $punchTime = Carbon::parse($t->punch_datetime);
             return $punchTime->betweenIncluded($start, $end);
@@ -451,12 +424,10 @@ Log::warning('resolveFirstLastPunch 5 :', ['resolveFirstLastPunch'=>$row]);
         $lastBeforeCutoff = $beforeCutoff->last();
         $first = $cleanedAfterCutoff->first();
         $last = $cleanedAfterCutoff->last();
-Log::warning('resolveFirstLastPunch 6 :', ['resolveFirstLastPunch'=>$row]);
         if (!$first && $lastBeforeCutoff) {
             $first = null;
             $last = null;
         }
-Log::warning('resolveFirstLastPunch 7 :', ['resolveFirstLastPunch'=>$row]);
         if ($first && $last) {
             $firstTrimmed = Carbon::parse((string) $first->punch_datetime)->startOfMinute();
             $lastTrimmed = Carbon::parse((string) $last->punch_datetime)->startOfMinute();
@@ -464,7 +435,6 @@ Log::warning('resolveFirstLastPunch 7 :', ['resolveFirstLastPunch'=>$row]);
                 $last = null;
             }
         }
-Log::warning('resolveFirstLastPunch 8 :', [$first , $last]);
 
 
         if ($first && $last && strtotime($date.' '.$shift->clock_in.'+ 10 minutes') >= strtotime($last->punch_datetime)) {
@@ -483,7 +453,6 @@ Log::warning('resolveFirstLastPunch 8 :', [$first , $last]);
 
 
 
-        Log::warning('In Out times with cutoff time', ['payload' => [$first, $last,$lastBeforeCutoff]]);
 
         return [$first, $last,$lastBeforeCutoff];
     }
@@ -598,10 +567,6 @@ Log::warning('resolveFirstLastPunch 8 :', [$first , $last]);
         $isOvernightShift = (int) ($shift->is_overnight ?? 0) === 1;
         $carryOverStatus  = $isOvernightShift ? 12 : 13; // Night Duty (checkout) vs Over Night Duty
 
-        Log::info('handleOvernightCheckoutForNormalShiftManualOrCurrection', [
-            'is_overnight_shift' => $isOvernightShift,
-            'carry_over_status'  => $carryOverStatus,
-        ]);
 
         if (!in_array($carryOverStatus, $statusesForLog, true)) {
             $statusesForLog[] = $carryOverStatus;
@@ -694,24 +659,11 @@ Log::warning('resolveFirstLastPunch 8 :', [$first , $last]);
         // which runs before this): $first is actually the out-punch, so there is no valid
         // check-in time to judge lateness. Keep Present, but skip Late + late deduction.
         if (in_array(10, $statusesForLog, true)) {
-            Log::info('AttendanceProcessingService skipped Late: Incomplete In (status 10), keep Present', [
-                'employee_user_id' => $row->employee_user_id ?? null,
-                'date' => $date,
-                'first_punch' => $first->punch_datetime ?? null,
-                'last_punch' => $last->punch_datetime ?? null,
-                'statuses_for_log' => $statusesForLog,
-            ]);
             return;
         }
 
         if ($punchTime > $graceEnd) {
             $statusesForLog[] = 2; //Late
-            Log::info('AttendanceProcessingService marked Late', [
-                'employee_user_id' => $row->employee_user_id ?? null,
-                'date' => $date,
-                'first_punch' => $first->punch_datetime ?? null,
-                'grace_end' => date('Y-m-d H:i:s', $graceEnd),
-            ]);
             $this->processLateDeduction($row, $date, $shift, $first, $last, $now);
         }
     }
@@ -733,14 +685,6 @@ Log::warning('resolveFirstLastPunch 8 :', [$first , $last]);
             $row->lateDays->count() % ($lateDeductionPolicy->max_late_days + 1)===0
         ]); */
 
-        Log::info('lateDeductionPolicy:', [
-            'deduction_basis'=>$lateDeductionPolicy->deduction_basis, 
-            'check_exist'=>empty($row->lateDays),
-            'count'=>$row->lateDays->count(),
-            'max_late' => $lateDeductionPolicy->max_late_days + 1,
-            'data' => $row->lateDays,
-            'row' => $row
-        ]);
         $totalLateDays = $row->lateDays->count() + 1;
 
         if ($lateDeductionPolicy->deduction_basis === 'Day' && !empty($row->lateDays) && $totalLateDays > $lateDeductionPolicy->max_late_days)
@@ -837,7 +781,6 @@ Log::warning('resolveFirstLastPunch 8 :', [$first , $last]);
         if(!$anyHoliday){
             return;
         }
-        Log::warning('anyHoliday: = >'.$anyHoliday.'<');
         if ($anyHoliday && $first && $row->employeeAttendanceTemps->count() > 0) {
             $statusesForLog[] = $empHoliday ? 20 : 21; // Weekend Duty / Public Holiday Duty
             $statusesForLog[] = 14;                     // Holiday Duty
@@ -845,7 +788,6 @@ Log::warning('resolveFirstLastPunch 8 :', [$first , $last]);
 
         $dutyOnDate = $holidayDutyRequisitions->where('duty_date', $date);
 
-        Log::warning('Holiday Duty:', ['dutyOnDate'=>$dutyOnDate]);
 
         $hasApprovedRequisition = optional($dutyOnDate)
             ->where('employee_user_id', $row->employee_user_id)
@@ -937,13 +879,6 @@ Log::warning('resolveFirstLastPunch 8 :', [$first , $last]);
     private function applyIncompleteInOutStatus(
         string $date, ?object $shift, ?object $first, ?object $last, array &$statusesForLog
     ): void {
-        Log::info('AttendanceProcessingService IncompleteInOut check', [
-            'date' => $date,
-            'first' => $first->punch_datetime ?? null,
-            'last' => $last->punch_datetime ?? null,
-            'start_check_in_time' => $shift->start_check_in_time ?? null,
-            'first_half_day' => $shift->first_half_day ?? null,
-        ]);
         if (!$shift || !$first || $last) {
             return;
         }
@@ -954,16 +889,8 @@ Log::warning('resolveFirstLastPunch 8 :', [$first , $last]);
             strtotime($first->punch_datetime) <= strtotime($date . ' ' . $shift->first_half_day)
         ) {
             $statusesForLog[] = 11; // Incomplete Out
-            Log::info('AttendanceProcessingService marked Incomplete Out (11)', [
-                'date' => $date,
-                'first' => $first->punch_datetime ?? null,
-            ]);
         } else {
             $statusesForLog[] = 10; // Incomplete In
-            Log::info('AttendanceProcessingService marked Incomplete In (10)', [
-                'date' => $date,
-                'first' => $first->punch_datetime ?? null,
-            ]);
         }
     }
 
@@ -1192,7 +1119,6 @@ Log::warning('resolveFirstLastPunch 8 :', [$first , $last]);
         ?object $publicHoliday, ?object $empHoliday,
         int $isJoin, string $now, float $workingHours = 0
     ): array {
-        Log::info('leave id: '.$this->leave_application_id);
         $rosterId = $row->hasRosterAssignment?->first()?->roster_id ?? null;
         return [
             'emp_code'                                   => $row->emp_code,
