@@ -62,31 +62,17 @@ class PreviousDayOutPunchUpdateService
         $carryOverKeys = [];
         $now           = date('Y-m-d H:i:s');
 
-        Log::info('PreviousDayOutPunchUpdateService started', [
-            'employee_count' => $officialInfos->count(),
-            'dates' => $dates,
-        ]);
 
         foreach ($officialInfos as $row) {
             // Only act on employees whose biometric punches are actually loaded.
             // (Manual / correction flows swap in fake punches later and must not be auto-updated here.)
             if (!$row->relationLoaded('employeeAttendanceTemps') || $row->employeeAttendanceTemps->isEmpty()) {
-                Log::info('PreviousDayOutPunchUpdateService skipped employee: no biometric temps', [
-                    'employee_user_id' => $row->employee_user_id ?? null,
-                    'emp_code' => $row->emp_code ?? null,
-                    'temps_loaded' => $row->relationLoaded('employeeAttendanceTemps'),
-                ]);
                 continue;
             }
 
             foreach ($dates as $date) {
                 $shift = $shiftResolver($row, $date);
                 if (!$shift) {
-                    Log::info('PreviousDayOutPunchUpdateService skipped date: shift not found', [
-                        'employee_user_id' => $row->employee_user_id,
-                        'emp_code' => $row->emp_code ?? null,
-                        'date' => $date,
-                    ]);
                     continue;
                 }
 
@@ -99,39 +85,15 @@ class PreviousDayOutPunchUpdateService
                 // happened to fall before $date's (possibly much later) cutoff.
                 $prevDate  = date('Y-m-d', strtotime($date . ' -1 day'));
                 $prevShift = $shiftResolver($row, $prevDate);
-                Log::info('Previous Shift:', [
-                    'prev_date' => $prevDate,
-                    'prev_shift_id' => $prevShift->id ?? null,
-                ]);
 
                 [$first, $last, $lastBeforeCutoff] = $this->resolveFirstLastPunch($row, $date, $shift, $prevShift, $prevDate);
 
                 //var_dump($first, $last, $lastBeforeCutoff);
 
-                Log::info('PreviousDayOutPunchUpdateService punches resolved', [
-                    'employee_user_id' => $row->employee_user_id,
-                    'emp_code' => $row->emp_code ?? null,
-                    'date' => $date,
-                    'shift_id' => $shift->id ?? null,
-                    'is_overnight' => (int) ($shift->is_overnight ?? 0),
-                    'start_check_in_time' => $shift->start_check_in_time ?? null,
-                    'clock_in' => $shift->clock_in ?? null,
-                    'clock_out' => $shift->clock_out ?? null,
-                    'first' => $first->punch_datetime ?? null,
-                    'last' => $last->punch_datetime ?? null,
-                    'last_before_cutoff' => $lastBeforeCutoff->punch_datetime ?? null,
-                    'prev_date' => $prevDate,
-                    'prev_shift_id' => $prevShift->id ?? null,
-                    'prev_is_overnight' => $prevShift ? (int) ($prevShift->is_overnight ?? 0) : null,
-                ]);
 
                 // No punch fell within $prevShift's plausible after-hours window —
                 // nothing to back-fill for $prevDate from this date's punches.
                 if ($lastBeforeCutoff === null) {
-                    Log::info('PreviousDayOutPunchUpdateService no plausible early punch to back-fill previous day', [
-                        'employee_user_id' => $row->employee_user_id,
-                        'date' => $date,
-                    ]);
                     continue;
                 }
 
@@ -148,20 +110,9 @@ class PreviousDayOutPunchUpdateService
                     // ($first === null), $date itself carries over as Incomplete In (10)
                     // + Night Duty checkout (12) rather than being left Absent.
                     $updated = $this->backfillTwoDayShiftCheckout($row, $date, $lastBeforeCutoff, $now, $prevShift);
-                    Log::info('PreviousDayOutPunchUpdateService two-day shift back-fill result', [
-                        'employee_user_id' => $row->employee_user_id,
-                        'date' => $date,
-                        'updated' => $updated,
-                        'has_fresh_check_in' => (bool) $first,
-                        'will_carry_over_current_day' => $updated && $first === null,
-                    ]);
                     if ($updated && $first === null) {
                         $carryOverKey = $row->employee_user_id . '|' . $date;
                         $carryOverKeys[$carryOverKey] = 12; // Night Duty (checkout)
-                        Log::info('PreviousDayOutPunchUpdateService carry-over key added', [
-                            'carry_over_key' => $carryOverKey,
-                            'carry_over_status' => 12,
-                        ]);
                     }
                 } else {
                     // Single calendar-day shift: an early $date punch is $date-1's
@@ -169,29 +120,14 @@ class PreviousDayOutPunchUpdateService
                     // ($first === null), $date itself carries over as Incomplete In (10)
                     // + Over Night Duty (13) rather than being left Absent.
                     $updated = $this->backfillSingleDayOvertimeCheckout($row, $date, $lastBeforeCutoff, $now, $prevShift);
-                    Log::info('PreviousDayOutPunchUpdateService single-day overtime back-fill result', [
-                        'employee_user_id' => $row->employee_user_id,
-                        'date' => $date,
-                        'updated' => $updated,
-                        'has_fresh_check_in' => (bool) $first,
-                        'will_carry_over_current_day' => $updated && $first === null,
-                    ]);
                     if ($updated && $first === null) {
                         $carryOverKey = $row->employee_user_id . '|' . $date;
                         $carryOverKeys[$carryOverKey] = 13; // Over Night Duty
-                        Log::info('PreviousDayOutPunchUpdateService carry-over key added', [
-                            'carry_over_key' => $carryOverKey,
-                            'carry_over_status' => 13,
-                        ]);
                     }
                 }
             }
         }
 
-        Log::info('PreviousDayOutPunchUpdateService completed', [
-            'carry_over_key_count' => count($carryOverKeys),
-            'carry_over_keys' => $carryOverKeys,
-        ]);
 
         return $carryOverKeys;
     }
@@ -228,12 +164,6 @@ class PreviousDayOutPunchUpdateService
             ->first();
 
         if (!$prevAttendance) {
-            Log::info('PreviousDayOutPunchUpdateService single-day: previous attendance not found or is manual/corrected (protected)', [
-                'employee_user_id' => $row->employee_user_id,
-                'date' => $date,
-                'prev_date' => $prevDate,
-                'checkout_punch' => $lastBeforeCutoff->punch_datetime ?? null,
-            ]);
             return false;
         }
 
@@ -284,12 +214,6 @@ class PreviousDayOutPunchUpdateService
                 'attendance_date'        => $date,
                 'created_user_id'        => $this->systemUserId,
                 'created_at'             => $now,
-            ]);
-        } else {
-            Log::info('PreviousDayOutPunchUpdateService single-day: status 13 already exists', [
-                'employee_user_id' => $row->employee_user_id,
-                'prev_attendance_id' => $prevAttendance->id,
-                'attendance_date' => $date,
             ]);
         }
 
@@ -364,12 +288,6 @@ class PreviousDayOutPunchUpdateService
             ->first();
 
         if (!$prevAttendance) {
-            Log::info('PreviousDayOutPunchUpdateService two-day: previous attendance not found or is manual/corrected (protected)', [
-                'employee_user_id' => $row->employee_user_id,
-                'date' => $date,
-                'prev_date' => $prevDate,
-                'checkout_punch' => $lastBeforeCutoff->punch_datetime ?? null,
-            ]);
             return false;
         }
 
@@ -421,12 +339,6 @@ class PreviousDayOutPunchUpdateService
                 'attendance_date'        => $date,
                 'created_user_id'        => $this->systemUserId,
                 'created_at'             => $now,
-            ]);
-        } else {
-            Log::info('PreviousDayOutPunchUpdateService two-day: status 12 already exists', [
-                'employee_user_id' => $row->employee_user_id,
-                'prev_attendance_id' => $prevAttendance->id,
-                'attendance_date' => $date,
             ]);
         }
 
