@@ -189,6 +189,7 @@ class ProcessSandwichedHolidaysJob extends Job implements ShouldQueue
             ->whereBetween('date', [$startDate->toDateString(), $endDate->toDateString()])
             ->where('status', 'Active')
             ->where('employee_user_id', $employeeUserId)
+            ->whereNull('bridged_leave_application_id') // bridged by an approved leave: a leave day, never merged or restored here
             ->where(function ($q) {
                 $q->where(function ($q) {
                     $q->whereNull('deleted_at')->whereNull('deleted_by');
