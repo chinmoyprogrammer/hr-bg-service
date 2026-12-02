@@ -75,6 +75,9 @@ class ProcessSandwichedHolidaysJob extends Job implements ShouldQueue
     private const ABSENT_STATUS_CODE = 0;
     // Outdoor Service: full, 1st half, 2nd half (hr-admin-backend OdsDayRules)
     private const ODS_STATUS_CODES = [29, 30, 31];
+    private const SPL_STATUS_CODES = [24, 32, 33]; // Special Leave, SPL(FH), SPL(SH)
+
+    private int $currentEmployeeUserId = 0; // the employee processEmployee() is on, for isAbsent()
 
     /**
      * @param array $payload
@@ -173,6 +176,7 @@ class ProcessSandwichedHolidaysJob extends Job implements ShouldQueue
         Carbon $monthEnd
     ): void {
         $employeeUserId = $employee->employee_user_id;
+        $this->currentEmployeeUserId = (int) $employeeUserId;
 
         Log::debug("Processing employee {$employeeUserId} for sandwiched holidays");
 
@@ -213,6 +217,15 @@ class ProcessSandwichedHolidaysJob extends Job implements ShouldQueue
             ->orderBy('id')
             ->get()
             ->keyBy('date');
+
+        // A day merged into Absent (absent_bridge = 1) whose holiday row is active again: the weekend / holidays were
+        // made anew (weekend changed, holiday re-entered), which leaves the merged attendance behind. It is bridged
+        // all the same, with the active rows, so a merge that no longer holds is restored below.
+        foreach ($attendance as $dateStr => $att) {
+            if ((int) $att->absent_bridge === 1 && !$bridged->has($dateStr) && $holidays->has($dateStr)) {
+                $bridged->put($dateStr, $rows->where('date', $dateStr)->values());
+            }
+        }
 
         // Dates already resolved (deleted+recalculated) in this run, so both
         // rules see a consistent picture and we never process the same date twice.
@@ -556,13 +569,16 @@ class ProcessSandwichedHolidaysJob extends Job implements ShouldQueue
 
         // An ODS (outdoor service) day is a working day even when a half of it is
         // judged Absent, so it never sandwiches a weekend/holiday.
-        foreach (self::ODS_STATUS_CODES as $odsCode) {
-            if ($this->hasStatus($dateStr, $attendance, $odsCode)) {
+        // A Special Leave day (24, or a half 32 / 33) is paid leave, not an absence, so it never sandwiches one
+        // either: checked by its status and by the approved request (the status may not be written yet).
+        foreach ([...self::ODS_STATUS_CODES, ...self::SPL_STATUS_CODES] as $code) {
+            if ($this->hasStatus($dateStr, $attendance, $code)) {
                 return false;
             }
         }
 
-        return $this->hasStatus($dateStr, $attendance, self::ABSENT_STATUS_CODE);
+        return $this->hasStatus($dateStr, $attendance, self::ABSENT_STATUS_CODE)
+            && !$this->hasApprovedSpecialLeave($this->currentEmployeeUserId, $dateStr);
     }
 
     /**
