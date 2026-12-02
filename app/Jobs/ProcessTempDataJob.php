@@ -217,7 +217,6 @@ class ProcessTempDataJob extends Job implements ShouldQueue
             //Log::info('ProcessTempDataJob: dates: quader', ['dates' => $dates, 'startDate' => $startDate, 'endDate' => $endDate]);
 
             // ── Pre-load shared look-up data ──────────────────────────────────────
-            Log::warning('start end boundary', ['payload' => [$startBoundary, $endBoundary]]);
             $officialInfos = EmployeeOfficialInformation::with([
                 'hasSeparationApplication',
                 'employeeAttendanceTemps' => fn($q) => $q
@@ -341,6 +340,13 @@ class ProcessTempDataJob extends Job implements ShouldQueue
                 return;
             } */
 
+            // ── Delete + rebuild in one transaction ───────────────────────────────
+            // A failure or a worker timeout kill (connection drops) rolls back, so the
+            // range keeps its old attendance instead of being left deleted.
+            // ponytail: one long transaction locks the range's attendance rows for the run;
+            // split per date if other writers start hitting lock wait timeouts.
+            DB::beginTransaction();
+
             // ── Delete existing records for the date range ────────────────────────
             $attRecordIds = EmployeeAttendance::whereIn('date', $dates)->whereRaw('is_corrected = 0 AND is_manual = 0 AND is_ods = 0')->pluck('id');
 
@@ -374,11 +380,6 @@ class ProcessTempDataJob extends Job implements ShouldQueue
                 } else {
                     $shiftId = $row->actual_shift_id;
                 }
-                Log::info('ProcessTempDataJob shift resolver', [
-                    'row' => $row,
-                    'date' => $date,
-                    'shiftId' => $shiftId,
-                ]);
                 return $shiftId ? $shifts->get($shiftId) : null;
             };
             // Peek one day past $endDate so $endDate's own out-punch can be
@@ -392,20 +393,8 @@ class ProcessTempDataJob extends Job implements ShouldQueue
                 ->values()
                 ->toArray();
 
-            Log::info('ProcessTempDataJob previous-day out-punch pre-pass start', [
-                'official_info_count' => count($officialInfos),
-                'dates' => $dates,
-                'backfill_dates' => $backfillDates,
-                'shift_resolver' => $shiftResolver,
-                'shiftId' => $shiftId,
-                'rosterAssignment' => $rosterAssignment,
-            ]);
             $carryOverKeys = app(\App\Services\PreviousDayOutPunchUpdateService::class)
                 ->process($officialInfos, $backfillDates, $shiftResolver);
-            Log::info('ProcessTempDataJob previous-day out-punch pre-pass done', [
-                'carry_over_key_count' => count($carryOverKeys),
-                'carry_over_keys' => $carryOverKeys,
-            ]);
 
             // ── Process every employee × date ────────────────────────────────────
             $prepared            = [];
@@ -425,10 +414,6 @@ class ProcessTempDataJob extends Job implements ShouldQueue
                     // Device data must never replace/update a manual or corrected
                     // attendance record — skip this date entirely for this employee.
                     if (isset($manualOrCorrectedByEmpId[$row->employee_user_id . '|' . $date])) {
-                        Log::info('ProcessTempDataJob skipped date: protected by manual/corrected record', [
-                            'employee_user_id' => $row->employee_user_id,
-                            'date' => $date,
-                        ]);
                         continue;
                     }
 
@@ -448,15 +433,6 @@ class ProcessTempDataJob extends Job implements ShouldQueue
                     // $publicHoliday  = $publicHolidays->get($date);
                     $publicHoliday  = $row->hasNonWeekendHolidays?->where('date', $date)?->first();
                     $empHoliday     = optional($employeeHolidaysByEmp->get($row->employee_user_id))->get($date);
-                    Log::info('ProcessTempDataJob iteration start', [
-                        'employee_user_id' => $row->employee_user_id,
-                        'emp_code' => $row->emp_code ?? null,
-                        'date' => $date,
-                        'shift_id' => $shiftId,
-                        'shift_found' => (bool) $shift,
-                        'public_holiday' => (bool) $publicHoliday,
-                        'employee_holiday' => (bool) $empHoliday,
-                    ]);
 
                     $result = app(\App\Services\AttendanceProcessingService::class)->process(
                         $row,
@@ -472,23 +448,8 @@ class ProcessTempDataJob extends Job implements ShouldQueue
                         null
                     );
 
-                    Log::info('ProcessTempDataJob iteration result', [
-                        'employee_user_id' => $row->employee_user_id,
-                        'date' => $date,
-                        'skip' => $result['skip'] ?? null,
-                        'has_attendance' => !empty($result['attendance']),
-                        'status_log_count' => count($result['statusLogs'] ?? []),
-                        'payroll_item_count' => count($result['payrollAccruedItems'] ?? []),
-                        'leave_log_count' => count($result['leaveAchieveLogs'] ?? []),
-                        'row_key' => $result['rowKey'] ?? null,
-                    ]);
 
                     if ($result['skip']) {
-                        Log::warning('ProcessTempDataJob iteration skipped', [
-                            'employee_user_id' => $row->employee_user_id,
-                            'date' => $date,
-                            'shift_id' => $shiftId,
-                        ]);
                         continue;
                     }
 
@@ -529,25 +490,11 @@ class ProcessTempDataJob extends Job implements ShouldQueue
                     'payroll_item_count' => count($payrollAccruedItems),
                     'leave_log_count' => count($leaveAchieveLogs),
                 ]);
+                DB::rollBack(); // nothing to rebuild: keep the existing attendance
                 return;
             }
-            Log::info('ProcessTempDataJob bulk insert starting', [
-                'prepared_count' => count($prepared),
-                'status_log_count' => count($statusLogData),
-                'payroll_item_count' => count($payrollAccruedItems),
-                'leave_log_count' => count($leaveAchieveLogs),
-            ]);
-            try {
-                foreach (array_chunk($prepared, 500) as $chunk) {
-                    EmployeeAttendance::insert($chunk);
-                }
-                DB::commit();
-            } catch (\Throwable $e) {
-                // No transaction is open here (removed in da1b3c3), so this rollBack undoes nothing: the
-                // attendance deleted above stays deleted. Throw, so the run fails visibly instead of passing.
-                DB::rollBack();
-                Log::error('ProcessTempDataJob bulk insert failed', ['error' => $e->getMessage()]);
-                throw $e;
+            foreach (array_chunk($prepared, 500) as $chunk) {
+                EmployeeAttendance::insert($chunk);
             }
 
             // ── Resolve inserted IDs and back-fill attendance_id references ───────
@@ -558,11 +505,6 @@ class ProcessTempDataJob extends Job implements ShouldQueue
             $insertedRows = EmployeeAttendance::where('created_user_id', $systemUserId)
                 ->whereBetween('created_at', [$jobStart, $jobEnd])
                 ->get(['id', 'employee_user_id', 'date', 'in_time', 'out_time', 'created_at', 'emp_code']);
-            Log::info('ProcessTempDataJob inserted attendance rows fetched', [
-                'inserted_row_count' => $insertedRows->count(),
-                'job_start' => $jobStart,
-                'job_end' => $jobEnd,
-            ]);
 
             foreach ($insertedRows as $r) {
                 $k = $r->emp_code . '|' . $r->employee_user_id . '|' . $r->date
@@ -571,8 +513,6 @@ class ProcessTempDataJob extends Job implements ShouldQueue
                 $idMapByEmpDate[$r->employee_user_id . '|' . $r->date]     = $r->id;
             }
 
-            Log::info('ProcessTempDataJob idMap:', ['idMap'=>$idMap]);
-            Log::info('ProcessTempDataJob idMapByEmpDate:', ['idMapByEmpDate'=>$idMapByEmpDate]);
 
             // ── Insert status logs ────────────────────────────────────────────────
             if (!empty($statusLogData)) {
@@ -595,12 +535,6 @@ class ProcessTempDataJob extends Job implements ShouldQueue
                 foreach (array_chunk($statusLogData, 500) as $chunk) {
                     EmployeeAttendanceStatusLog::insert($chunk);
                 }
-                Log::info('ProcessTempDataJob status logs inserted', [
-                    'count' => count($statusLogData),
-                    'unmatched_key_count' => count($unmatchedStatusLogKeys),
-                ]);
-            } else {
-                Log::info('ProcessTempDataJob no status logs to insert');
             }
 
             // ── Insert payroll accrued allowances ─────────────────────────────────
@@ -618,11 +552,6 @@ class ProcessTempDataJob extends Job implements ShouldQueue
                     $status = PayrollAccruedAllowanceIncome::insert($chunk);
                     //Log::warning('Payroll Allowance Income:', [$status, $chunk]);
                 }
-                Log::info('ProcessTempDataJob payroll accrued items inserted', [
-                    'count' => count($payrollAccruedItems),
-                ]);
-            } else {
-                Log::info('ProcessTempDataJob no payroll accrued items to insert');
             }
 
             // ── Insert leave achieve logs ─────────────────────────────────────────
@@ -646,20 +575,16 @@ class ProcessTempDataJob extends Job implements ShouldQueue
                 foreach (array_chunk($leaveAchieveLogs, 500) as $chunk) {
                     EmployeeLeaveAchieveLog::insert($chunk);
                 }
-                Log::info('ProcessTempDataJob leave achieve logs inserted', [
-                    'count' => count($leaveAchieveLogs),
-                    'unmatched_key_count' => count($unmatchedLeaveLogKeys),
-                ]);
-            } else {
-                Log::info('ProcessTempDataJob no leave achieve logs to insert');
             }
+            DB::commit();
             Log::info('ProcessTempDataJob completed successfully', [
                 'attendance_count' => count($prepared),
                 'status_log_count' => count($statusLogData),
                 'payroll_item_count' => count($payrollAccruedItems),
                 'leave_log_count' => count($leaveAchieveLogs),
             ]);
-        }catch(\Exception $e){
+        }catch(\Throwable $e){
+            DB::rollBack(); // no-op when the failure came before beginTransaction
             Log::error('ProcessTempDataJob handle failed', [
                 'error' => $e->getMessage(),
                 'line' => $e->getLine(),
