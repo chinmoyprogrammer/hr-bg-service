@@ -58,6 +58,12 @@ class OldErpLoanSyncJob extends Job
             $this->log('info', 'skipped: uploaded opening balance');
             return;
         }
+        // deleted by an upload that replaced it with the old ERP's own figures: the old ERP keeps its record as it is
+        if ($loan->deleted_at && DB::table('payroll_loan_audit_logs')->where('payroll_salary_advance_n_loan_id', $loan->id)
+                ->where('action', 'import_replaced')->exists()) {
+            $this->log('info', 'skipped: replaced by an opening-balance upload');
+            return;
+        }
 
         $from = env('OLD_ERP_LOAN_SYNC_FROM');
         if (!$from) {
