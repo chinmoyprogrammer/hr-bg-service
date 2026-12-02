@@ -83,6 +83,7 @@ class AbsentBridgeRestoreService
         $holidays = Holiday::withoutGlobalScope('not_deleted')
             ->where('employee_user_id', $employeeUserId)
             ->whereIn('date', $bridgeDates)
+            ->whereNull('bridged_leave_application_id') // owned by an approved leave bridge, not by the absent merge
             ->where(function ($q) {
                 $q->whereNotNull('deleted_at')->orWhereNotNull('deleted_by');
             })

@@ -95,7 +95,12 @@ class AttendanceProcessingService
 
         // ── Manual punch override ─────────────────────────────────────────────────
         if ($manualPunch) {
-            $outDate = $manualPunch['out_date'] ?? $date;
+            // a zero / empty out_date (e.g. "0000-00-00 00:00:00" from a correction) means the same day;
+            // left as is it parses to year -1 and the out punch lands before everything (FH absent etc.)
+            if (empty($manualPunch['out_date']) || str_starts_with((string) $manualPunch['out_date'], '0000-00-00')) {
+                $manualPunch['out_date'] = $date;
+            }
+            $outDate = $manualPunch['out_date'];
             $fakeTemps = collect();
             if (!empty($manualPunch['in_time'])) {
                 $fakeTemps->push((object)[
