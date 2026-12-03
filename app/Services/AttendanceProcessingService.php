@@ -333,7 +333,8 @@ class AttendanceProcessingService
 
         // this employee's own approved after_checkout separation, once its effective date's shift is over and they punched
         $separationApplication = $row->pendingAfterCheckoutSeparation;
-        if ($separationApplication && $shift && $last != null
+        // night shift: the out is back-filled from the next morning, so the day's own $last stays null
+        if ($separationApplication && $shift && ($last != null || (!empty($shift->is_overnight) && $first != null))
             && $separationApplication->effective_date->format('Y-m-d') <= $date
             && strtotime($date . ' ' . $shift->clock_out . (!empty($shift->is_overnight) ? ' +1 day' : '')) <= strtotime($now))
         {
