@@ -438,6 +438,12 @@ class AttendanceProcessingService
             $last = null;
         }
 
+        // Night shift: the checkout is the next morning's punch (PreviousDayOutPunchUpdateService back-fills it).
+        // A later punch the same evening (19:45 in, 22:14) is mid-shift, not an out — taking it as one made the
+        // day Absent (2 half days). Decision 2026-12-03.
+        if ($first && !empty($shift->is_overnight)) {
+            $last = null;
+        }
 
         // $cleanedTemps = $afterCutoff;
         // if ($lastBeforeCutoff) {
