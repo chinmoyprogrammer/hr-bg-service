@@ -182,11 +182,14 @@ class EmployeeOfficialInformation extends Model
         return $this->hasMany(MealLoanAitPfEtcPause::class, 'employee_user_id', 'employee_user_id');
     }
 
-    // has separation application
-    public function hasSeparationApplication()
+    // approved "after checkout" separation not yet applied (user still active); AttendanceProcessingService deactivates on its effective date
+    public function pendingAfterCheckoutSeparation()
     {
-        return $this->hasOne(SeparationApplication::class, 'employee_user_id', 'employee_user_id');
-
+        return $this->hasOne(SeparationApplication::class, 'employee_user_id', 'employee_user_id')
+            ->where('action_type', 'after_checkout')
+            ->where('status', 'Approved')
+            ->where('employee_status_updated', 0)
+            ->orderBy('effective_date');
     }
 
     public function hasRosterAssignment()
