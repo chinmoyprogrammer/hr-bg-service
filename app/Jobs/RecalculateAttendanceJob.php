@@ -166,10 +166,17 @@ class RecalculateAttendanceJob extends Job implements ShouldQueue
                         ];
                         $manualRowIdsUsed[$date] = $manualRow->id;
                     } else {
+                        // employee_attendance_temp only holds today's device punches; past days live in
+                        // employee_attendance_punch_histories. Without it a past half-day leave day lost its punches.
                         $row->setRelation('employeeAttendanceTemps', $row->employeeAttendanceTemps()
                             ->whereRaw('DATE(punch_datetime) = ?', [$date])
-                            ->orderBy('punch_datetime')
-                            ->get());
+                            ->get()
+                            ->concat($row->employeeAttendancePunchHistories()
+                                ->whereRaw('DATE(punch_datetime) = ?', [$date])
+                                ->get())
+                            ->unique('punch_datetime')
+                            ->sortBy('punch_datetime')
+                            ->values());
                     }
                 }
 
