@@ -218,7 +218,7 @@ class ProcessTempDataJob extends Job implements ShouldQueue
 
             // ── Pre-load shared look-up data ──────────────────────────────────────
             $officialInfos = EmployeeOfficialInformation::with([
-                'hasSeparationApplication',
+                'pendingAfterCheckoutSeparation',
                 'employeeAttendanceTemps' => fn($q) => $q
                     // Upper bound extended to $peekEndBoundary (endDate+1): the
                     // pre-pass needs D+1's early punches to backfill $endDate's own
