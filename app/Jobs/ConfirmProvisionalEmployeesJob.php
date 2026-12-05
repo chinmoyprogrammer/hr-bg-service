@@ -146,6 +146,7 @@ class ConfirmProvisionalEmployeesJob extends Job implements ShouldQueue
                 ->where('leave_head_id', $leavePolicyDetail->leave_head_id)
                 ->where('leave_policy_id', $leavePolicyId)
                 ->where('fiscal_year', date('Y'))
+                ->whereNull('deleted_at') // a row removed by bulk assignment must not block the new one
                 ->first();
             
             if ($existingBalance) {

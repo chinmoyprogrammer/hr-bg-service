@@ -47,6 +47,8 @@ class ProcessTempSalaryJob extends Job implements ShouldQueue
     private const OTHERS_DEDUCTION_HEAD_CATEGORY = 2;
     // meal_loan_ait_pf_etc_pauses.pause_type of a monthly deduction pause (SERVICE_PAUSE_TYPE)
     private const OTHERS_DEDUCTION_PAUSE_TYPE = 6;
+    // salary_heads.id of "previous Month Negative Salary" (open payroll_negative_salary_balances rows)
+    private const NEGATIVE_CARRY_HEAD = 24;
 
     public function __construct(array $payload)
     {
@@ -95,6 +97,15 @@ class ProcessTempSalaryJob extends Job implements ShouldQueue
 
         // others deductions (fuel etc.) to take this month, per employee: [head_id => amount]
         $othersDeductionsByUser = $this->othersDeductionRows((int) $generateMonth, (int) $generateYear, $payload['employeeIds'] ?? []);
+
+        // negative salary carried from earlier final sheets: [employee_user_id => rows], taken in full
+        $negativeCarryByUser = DB::table('payroll_negative_salary_balances')
+            ->where('status', 0)
+            ->whereRaw('year * 12 + month < ?', [(int) $generateYear * 12 + (int) $generateMonth])
+            ->when(count($payload['employeeIds'] ?? []) > 0, fn ($q) => $q->whereIn('employee_user_id', $payload['employeeIds']))
+            ->orderBy('year')->orderBy('month')
+            ->get(['id', 'employee_user_id', 'amount'])
+            ->groupBy('employee_user_id');
 
         // PR damages paused for this month -- only pauses linked to one PR count
         $pausedPrKeys = DB::table('meal_loan_ait_pf_etc_pauses')
@@ -204,7 +215,7 @@ class ProcessTempSalaryJob extends Job implements ShouldQueue
             $userQuery->whereIn('id', $payload['employeeIds']);
         }
         $userQuery->lazy()
-            ->each(function ($user) use (&$PayrollPreSalarySheetDeduction, &$PayrollSalaryAdvanceLoanNOtherInstallment, &$PayrollSalarySheetHeadsTemp, $payload, &$EmployeePfContribution, &$PayrollSalarySheetTemp, &$PayrollAttendanceSummaryValues,$meal_rate, $summaryByUser, $manualMealUsers, $dueLoanRowsByUser, $pausedPrKeys, $othersDeductionsByUser) {
+            ->each(function ($user) use (&$PayrollPreSalarySheetDeduction, &$PayrollSalaryAdvanceLoanNOtherInstallment, &$PayrollSalarySheetHeadsTemp, $payload, &$EmployeePfContribution, &$PayrollSalarySheetTemp, &$PayrollAttendanceSummaryValues,$meal_rate, $summaryByUser, $manualMealUsers, $dueLoanRowsByUser, $pausedPrKeys, $othersDeductionsByUser, $negativeCarryByUser) {
                 $total_earning = $total_deductable = $net_salary_payable = 0;
                 $generateMonth = date('n', strtotime($payload['salary_calculate_month_year']));
                 $generateYear  = date('Y', strtotime($payload['salary_calculate_month_year']));
@@ -702,20 +713,52 @@ class ProcessTempSalaryJob extends Job implements ShouldQueue
                 }
                 $total_earning += $earningTotal;
 
-                //.... loan / pf_loan / advance installments -- taken LAST, capped at what
-                // is left of net salary after every other deduction. Only the pending
-                // deduction is written here (is_auto_clean = 1, regenerated on every temp
-                // run); the loan balance, schedule row and ledger are settled when the
-                // final salary sheet is generated. Any unrecovered part carries forward
-                // there.
-                $netLeft = max(0, round($total_earning - $total_deductable, 2));
+                //.... negative salary of earlier months (final sheet net < 0), taken in full
+                // before loans/PR; the row is closed at this month's final generate
+                $carryTotal = 0;
+                foreach ($negativeCarryByUser[$user->id] ?? [] as $carry) {
+                    $amount = round((float) $carry->amount, 2);
+                    $total_deductable += $amount;
+                    $carryTotal = round($carryTotal + $amount, 2);
+                    $PayrollPreSalarySheetDeduction[] = [
+                        'salary_sheet_temp_id' => null,
+                        'employee_id_for_mapping' => $user->id,
+                        'employee_user_id' => $user->id,
+                        'child_data_identifier_key_incoming' => 'negative_salary_balance_' . $carry->id,
+                        'amount' => $amount,
+                        'type' => 'negative_carry',
+                        'year' => $generateYear,
+                        'month' => $generateMonth,
+                        'is_auto_clean' => 1,
+                        'created_at' => date('Y-m-d H:i:s'),
+                        'created_user_id' => getUserId(),
+                    ];
+                }
+                if ($carryTotal > 0) {
+                    $PayrollSalarySheetHeadsTemp[] = [
+                        'salary_sheet_temp_id' => null,
+                        'employee_id_for_mapping' => $user->id,
+                        'employee_user_id' => $user->id,
+                        'head_id' => self::NEGATIVE_CARRY_HEAD,
+                        'value' => $carryTotal,
+                        'is_earning' => 0,
+                        'created_user_id' => getUserId(), // todo:: need a system user id
+                        'created_at' => date('Y-m-d H:i:s'),
+                    ];
+                }
+
+                //.... loan / pf_loan / advance installments -- taken in full, even when
+                // that makes net salary negative (the negative is carried to the next
+                // month at final generate). Only the pending deduction is written here
+                // (is_auto_clean = 1, regenerated on every temp run); the loan balance,
+                // schedule row and ledger are settled when the final salary sheet is
+                // generated.
                 $loanHeadTotals = [];
                 foreach ($dueLoanRowsByUser[$user->id] ?? [] as $due) {
-                    $deduct = self::wholeTaka(min((float) $due->remaining, $netLeft));
+                    $deduct = self::wholeTaka($due->remaining);
                     if ($deduct <= 0) {
                         continue;
                     }
-                    $netLeft = round($netLeft - $deduct, 2);
                     $total_deductable += $deduct;
 
                     $PayrollPreSalarySheetDeduction[] = [
@@ -749,21 +792,19 @@ class ProcessTempSalaryJob extends Job implements ShouldQueue
                 }
 
                 //.... PR (problem register / damage) installments -- after the
-                // loans, from what is still left of net salary. Each PR deducts
-                // min(installment, balance); an unrecovered part simply stays in
-                // the balance (the PR runs a month longer). Only a pause linked
-                // to that PR skips it. The balance is reduced at final salary.
+                // loans, in full like them. Each PR deducts min(installment, balance).
+                // Only a pause linked to that PR skips it. The balance is reduced at
+                // final salary.
                 $prTotal = 0;
                 foreach ($user->hasOfficialInformation->hasPrProblemRegisterAccousedPerson ?? [] as $item) {
                     $prKey = 'pr_problem_register_accoused_persons_' . $item->id;
                     if (in_array($prKey, $pausedPrKeys, true)) {
                         continue;
                     }
-                    $deduct = self::wholeTaka(min((float) $item->installment_amount, (float) $item->balance, $netLeft));
+                    $deduct = self::wholeTaka(min((float) $item->installment_amount, (float) $item->balance));
                     if ($deduct <= 0) {
                         continue;
                     }
-                    $netLeft = round($netLeft - $deduct, 2);
                     $total_deductable += $deduct;
                     $prTotal = round($prTotal + $deduct, 2);
 
@@ -794,8 +835,8 @@ class ProcessTempSalaryJob extends Job implements ShouldQueue
                     ];
                 }
 
-                // get cash , bank , mfs amount
-                $cashBankMfs = $this->getCashBankMfsAmount($user->hasOfficialInformation, $netLeft);
+                // get cash , bank , mfs amount (all 0 when net is negative)
+                $cashBankMfs = $this->getCashBankMfsAmount($user->hasOfficialInformation, round($total_earning - $total_deductable, 2));
 
 
                 // employee total salary calculation
