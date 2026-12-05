@@ -313,7 +313,7 @@ class ProcessTempSalaryJob extends Job implements ShouldQueue
                 // }
 
                 
-                $gross_payable = $gross_salary_of_1_day * $payable_days;
+                $gross_payable = self::wholeTaka($gross_salary_of_1_day * $payable_days);
                 
                 
                 
@@ -408,7 +408,7 @@ class ProcessTempSalaryJob extends Job implements ShouldQueue
                 if ($mealCount > 0 && $mealCharged) {
                     $meal_rate = $user->hasOfficialInformation->per_meal_cost == 0 || $user->hasOfficialInformation->per_meal_cost == null ? $meal_rate : $user->hasOfficialInformation->per_meal_cost;
 
-                    $total_meal_cost_this_month = $mealCount * $meal_rate;
+                    $total_meal_cost_this_month = self::wholeTaka($mealCount * $meal_rate);
                     Log::info('total_meal_cost_this_month', ['meal_count'=>$mealCount, 'meal_cost'=>$total_meal_cost_this_month]);
 
                     if ($total_meal_cost_this_month > 0) {
@@ -542,6 +542,7 @@ class ProcessTempSalaryJob extends Job implements ShouldQueue
 
                         $ait_amount = $user->hasOfficialInformation->ait_amount;// temporary calculation
                     }
+                    $ait_amount = self::wholeTaka($ait_amount); // a % of basic / gross can carry paisa
 
                     Log::info("AIT ait_amount: $ait_amount");
                     if ($ait_amount > 0 && ($hasAitPause == false || $hasAitPause == 0 || $hasAitPause == null || trim($hasAitPause) == '')) {
@@ -579,8 +580,8 @@ class ProcessTempSalaryJob extends Job implements ShouldQueue
                     // $employeePfPercentage = SalaryHead::where('id', 12)->first()->percentage;
                     // $employeePfAmount = $user->hasOfficialInformation->gross_salary * ($employeePfPercentage / 100);
                     $employeePfAmount = $user->hasOfficialInformation->hasSalaryStructure?->where('salary_head_id', 12)->first()?->amount ?? 0;
-                    // PF is always deducted as a whole taka
-                    $pf_amount = round(min((float) $employeePfAmount, (float) $employeePfPolicyMaxDeduction));
+                    // PF is always deducted as a whole taka (paisa dropped)
+                    $pf_amount = self::wholeTaka(min((float) $employeePfAmount, (float) $employeePfPolicyMaxDeduction));
 
                     Log::info("pf_amount",[$pf_amount]);
 
@@ -669,24 +670,37 @@ class ProcessTempSalaryJob extends Job implements ShouldQueue
                 $daysInMonth = (int) date('t', strtotime($monthStart));
                 $earnFactor = max(0, min(1, $payable_days / $daysInMonth));
 
-                // loop through each head
-                //.... insert salary to TempSalary
-                foreach ($head_amounts as $head) {
+                // whole taka only: the earning total is floored once, every head is floored, and the
+                // taka the head floors lose go one each to the heads that dropped the biggest fraction,
+                // so the heads still add up to the total (13333.33 + 6666.67 stays 20000, not 19999)
+                $exactHeads = [];
+                foreach ($head_amounts ?? [] as $head) {
                     if ($head->amount > 0) {
-                        $headValue = round($head->amount * $earnFactor, 2);
-                        $PayrollSalarySheetHeadsTemp[] = [
-                            'salary_sheet_temp_id' => null,
-                            'employee_id_for_mapping' => $user->id,
-                            'employee_user_id' => $user->id,
-                            'head_id' => $head->salary_head_id,
-                            'value' => $headValue,
-                            'is_earning' => $head->is_earning,
-                            'created_user_id' => getUserId(), // todo:: need a system user id
-                            'created_at' => date('Y-m-d H:i:s'),
-                        ];
-                        $total_earning += $headValue;
+                        $exactHeads[] = [$head, round($head->amount * $earnFactor, 2)];
                     }
                 }
+                $earningTotal = self::wholeTaka(array_sum(array_column($exactHeads, 1)));
+                $headValues = array_map(fn ($e) => self::wholeTaka($e[1]), $exactHeads);
+                $byFraction = array_keys($exactHeads);
+                usort($byFraction, fn ($a, $b) => (($exactHeads[$b][1] - $headValues[$b]) <=> ($exactHeads[$a][1] - $headValues[$a])) ?: $a <=> $b);
+                foreach (array_slice($byFraction, 0, max(0, $earningTotal - array_sum($headValues))) as $i) {
+                    $headValues[$i]++;
+                }
+
+                //.... insert salary to TempSalary
+                foreach ($exactHeads as $i => [$head]) {
+                    $PayrollSalarySheetHeadsTemp[] = [
+                        'salary_sheet_temp_id' => null,
+                        'employee_id_for_mapping' => $user->id,
+                        'employee_user_id' => $user->id,
+                        'head_id' => $head->salary_head_id,
+                        'value' => $headValues[$i],
+                        'is_earning' => $head->is_earning,
+                        'created_user_id' => getUserId(), // todo:: need a system user id
+                        'created_at' => date('Y-m-d H:i:s'),
+                    ];
+                }
+                $total_earning += $earningTotal;
 
                 //.... loan / pf_loan / advance installments -- taken LAST, capped at what
                 // is left of net salary after every other deduction. Only the pending
@@ -697,7 +711,7 @@ class ProcessTempSalaryJob extends Job implements ShouldQueue
                 $netLeft = max(0, round($total_earning - $total_deductable, 2));
                 $loanHeadTotals = [];
                 foreach ($dueLoanRowsByUser[$user->id] ?? [] as $due) {
-                    $deduct = round(min((float) $due->remaining, $netLeft), 2);
+                    $deduct = self::wholeTaka(min((float) $due->remaining, $netLeft));
                     if ($deduct <= 0) {
                         continue;
                     }
@@ -745,7 +759,7 @@ class ProcessTempSalaryJob extends Job implements ShouldQueue
                     if (in_array($prKey, $pausedPrKeys, true)) {
                         continue;
                     }
-                    $deduct = round(min((float) $item->installment_amount, (float) $item->balance, $netLeft), 2);
+                    $deduct = self::wholeTaka(min((float) $item->installment_amount, (float) $item->balance, $netLeft));
                     if ($deduct <= 0) {
                         continue;
                     }
@@ -952,8 +966,8 @@ class ProcessTempSalaryJob extends Job implements ShouldQueue
     // get cash , bank , mfs amount
     private function getCashBankMfsAmount($data, $salaryPayable)
     {
-        $bankLimit = max(0, (float) ($data->bank_pay_amount ?? 0));
-        $remaining = max(0, round((float) $salaryPayable, 2));
+        $bankLimit = max(0, self::wholeTaka($data->bank_pay_amount ?? 0));
+        $remaining = max(0, self::wholeTaka($salaryPayable));
         $cash = $bank = $mfs = 0;
 
         // payment_modes: 1 Cash, 2 Bank, 3 Mobile Payment, 4 Bank + Cash
@@ -967,17 +981,27 @@ class ProcessTempSalaryJob extends Job implements ShouldQueue
             case 4:
                 // deductions come off cash first, then bank: bank keeps its set amount while net covers it
                 $bank = min($bankLimit, $remaining);
-                $cash = round($remaining - $bank, 2);
+                $cash = $remaining - $bank;
                 break;
             default:
                 $cash = $remaining;
         }
 
         return [
-            'cash' => round($cash, 2),
-            'bank' => round($bank, 2),
-            'mfs' => round($mfs, 2),
+            'cash' => $cash,
+            'bank' => $bank,
+            'mfs' => $mfs,
         ];
+    }
+
+    /**
+     * Whole taka, paisa dropped (floor): 24583.67 -> 24583. Every amount the salary sheet
+     * stores goes through here. Rounded to paisa first so float noise such as
+     * 15000 * 29.5 / 30 = 14749.999999 still gives 14750, not 14749.
+     */
+    private static function wholeTaka($amount): int
+    {
+        return (int) floor(round((float) $amount, 2));
     }
 
     /**
@@ -989,7 +1013,7 @@ class ProcessTempSalaryJob extends Job implements ShouldQueue
      * month (month-wise, whole year, or any date in the month -- same rule as
      * hr-admin PayrollOthersDeduction::PAUSE_COVERS_MONTH_SQL).
      *
-     * @return array<int, array<int, float>>
+     * @return array<int, array<int, int>> whole taka
      */
     private function othersDeductionRows(int $month, int $year, array $employeeIds): array
     {
@@ -1025,7 +1049,7 @@ class ProcessTempSalaryJob extends Job implements ShouldQueue
 
         $byUser = [];
         foreach ($rows as $r) {
-            $byUser[(int) $r->employee_user_id][(int) $r->salary_head_id] = round((float) $r->amount, 2);
+            $byUser[(int) $r->employee_user_id][(int) $r->salary_head_id] = self::wholeTaka($r->amount);
         }
         return $byUser;
     }
