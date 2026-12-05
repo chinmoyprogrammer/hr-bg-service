@@ -332,30 +332,23 @@ class AttendanceProcessingService
 
         //..... Deactivate user if mentioned in the separation application [start]
 
-        if(strtotime(date('Y-m-d').' '.$shift->clock_out) <= strtotime($now) && $last != null)
+        // this employee's own approved after_checkout separation, once its effective date's shift is over and they punched
+        $separationApplication = $row->pendingAfterCheckoutSeparation;
+        // night shift: the out is back-filled from the next morning, so the day's own $last stays null
+        if ($separationApplication && $shift && ($last != null || (!empty($shift->is_overnight) && $first != null))
+            && $separationApplication->effective_date->format('Y-m-d') <= $date
+            && strtotime($date . ' ' . $shift->clock_out . (!empty($shift->is_overnight) ? ' +1 day' : '')) <= strtotime($now))
         {
-        
-            //.. find the separation application
-            $separationApplication = $row->hasSeparationApplication?->where('action_type', 'after_checkout')->first();
-            if ($separationApplication?->action_type === 'after_checkout') {
-                $separationApplicationInsertData = [
-                    'status' => 0,
-                    'login_eligibility' => 0,
-                ];
-                \App\Models\User::where('id', $row->employee_user_id)->update($separationApplicationInsertData);
-                // update the separation application status
-                $separationApplication->update([
-                    'status' => 'Approved',
-                    'approval_status' => 1,
-                    'approve_reject_date' => date('Y-m-d'),
-                    'employee_status_updated' => 1,
-                ]);
-                try{
+            \App\Models\User::where('id', $row->employee_user_id)->update([
+                'status' => 0,
+                'login_eligibility' => 0,
+            ]);
+            $separationApplication->update(['employee_status_updated' => 1]);
+            try {
                 // deactivate the employee from ZKBio
-                deactivateEmployeeFromDevice($row->emp_code_old == 0 ? $row->emp_code_old : $row->emp_code);
-                }catch(\Exception $e){
-                    Log::error('deactivateEmployeeFromDevice error', ['deactivateEmployeeFromDevice'=>$e]);
-                }
+                deactivateEmployeeFromDevice($row->emp_code_old != 0 ? $row->emp_code_old : $row->emp_code);
+            } catch (\Exception $e) {
+                Log::error('deactivateEmployeeFromDevice error', ['deactivateEmployeeFromDevice' => $e]);
             }
         }
 
@@ -447,6 +440,12 @@ class AttendanceProcessingService
             $last = null;
         }
 
+        // Night shift: the checkout is the next morning's punch (PreviousDayOutPunchUpdateService back-fills it).
+        // A later punch the same evening (19:45 in, 22:14) is mid-shift, not an out — taking it as one made the
+        // day Absent (2 half days). Decision 2026-12-03.
+        if ($first && !empty($shift->is_overnight)) {
+            $last = null;
+        }
 
         // $cleanedTemps = $afterCutoff;
         // if ($lastBeforeCutoff) {

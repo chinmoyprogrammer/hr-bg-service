@@ -167,6 +167,12 @@ class PreviousDayOutPunchUpdateService
             return false;
         }
 
+        // The day already ended before its shift's clock-out window (out 11:50 on a 09–18 shift): an after-midnight
+        // punch is not that day's overtime checkout. Decision 2026-12-03.
+        if (self::closedBeforeShiftEnd($prevAttendance, $prevDate, $prevShift)) {
+            return false;
+        }
+
         $outTime = date('H:i:s', strtotime($lastBeforeCutoff->punch_datetime));
         $outDate = date('Y-m-d', strtotime($lastBeforeCutoff->punch_datetime));
 
@@ -250,6 +256,14 @@ class PreviousDayOutPunchUpdateService
         }
 
         return true;
+    }
+
+    public static function closedBeforeShiftEnd(object $attendance, string $date, ?object $shift): bool
+    {
+        return $attendance->out_time
+            && date('Y-m-d', strtotime((string) $attendance->out_date)) === $date
+            && $shift?->clock_out_start_time
+            && $attendance->out_time < $shift->clock_out_start_time;
     }
 
     /**
@@ -538,7 +552,11 @@ class PreviousDayOutPunchUpdateService
                 return $punchTime >= $windowStart && $punchTime < $windowEnd;
             })->values();
 
-            $lastBeforeCutoff = $plausibleForPrevDay->last();
+            // Night shift: the checkout is the punch nearest its clock_out (08:06 for an 08:00 end, not a stray
+            // 13:45 later that day). Single-day overtime keeps the latest punch. Decision 2026-12-03.
+            $lastBeforeCutoff = $prevShiftIsOvernight
+                ? $plausibleForPrevDay->sortBy(fn ($t) => abs(strtotime($t->punch_datetime) - strtotime($date . ' ' . $prevShift->clock_out)))->first()
+                : $plausibleForPrevDay->last();
         } else {
             // No resolvable prevShift — fall back to the generic (today-cutoff-based)
             // candidate, same as before.
