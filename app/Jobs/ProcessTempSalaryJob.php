@@ -538,10 +538,8 @@ class ProcessTempSalaryJob extends Job implements ShouldQueue
                     $hasAitPause = $user->hasOfficialInformation->hasMealLoanAitPfEtcPauses()
                         ?->where('pause_month', $generateMonth)
                         ->where('pause_year', $generateYear)
-                        ->where(function ($q) {
-                            $q->where('pause_type', 4)      // 4 = ait deduction pause
-                              ->orWhere('approval_status', 1); // 1 = approved
-                        })
+                        ->where('pause_type', 4)       // 4 = ait deduction pause
+                        ->where('approval_status', 1)  // 1 = approved
                         ->exists() ?? 0;
                         Log::info("AIT hasAitPause: ",[$hasAitPause]);
 
