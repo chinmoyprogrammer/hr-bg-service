@@ -594,8 +594,15 @@ class ProcessTempSalaryJob extends Job implements ShouldQueue
                 }
 
                 // employee PF calculaiton
+                // no PF when employed under 15 calendar days of the salary month (joining date to month end;
+                // separated employees are inactive and never reach here). Exactly 15 days still pays PF.
+                $pfMonthStart = date('Y-m-01', strtotime($payload['salary_calculate_month_year']));
+                $pfJoining    = $user->hasOfficialInformation->joining_date;
+                $daysEmployed = ($pfJoining && $pfJoining > $pfMonthStart)
+                    ? (int) date('t', strtotime($pfMonthStart)) - (int) date('j', strtotime($pfJoining)) + 1
+                    : (int) date('t', strtotime($pfMonthStart));
                 Log::info('user->hasOfficialInformation->employeePfPolicy', [$user->hasOfficialInformation->employeePfPolicy,$user->hasOfficialInformation->pf_eligibility_status]);
-                if ($user->hasOfficialInformation->pf_eligibility_status == 1 && $user->hasOfficialInformation->employeePfPolicy != null) {
+                if ($user->hasOfficialInformation->pf_eligibility_status == 1 && $user->hasOfficialInformation->employeePfPolicy != null && $daysEmployed >= 15) {
                     Log::info("Yesss");
                     $employeePfPolicyMaxDeduction = $user->hasOfficialInformation->employeePfPolicy?->max_deduction_amount ?? 1500; // 1500
                     // $employeePfPercentage = SalaryHead::where('id', 12)->first()->percentage;
