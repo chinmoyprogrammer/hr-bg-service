@@ -2,7 +2,6 @@
 
 namespace App\Console\Commands;
 
-use App\Jobs\ProcessTempDataJob;
 use App\Jobs\EmployeeDeactivation;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Log;

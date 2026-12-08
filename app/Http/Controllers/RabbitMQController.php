@@ -3,11 +3,10 @@
 namespace App\Http\Controllers;
 
 use App\Jobs\InsertWeekendHolidaysJob;
-use App\Jobs\ProcessTempDataJob;
 use App\Jobs\ProcessTempSalaryJob;
 use App\Jobs\ProcessRealSalaryJob;
 use App\Jobs\ConfirmProvisionalEmployeesJob;
-use App\Jobs\ProcessSandwichedHolidaysJob;
+use App\Jobs\RabbitMQJob;
 use App\Jobs\EmployeeTransferApplyJob;
 use Illuminate\Http\Request;
 
@@ -31,10 +30,9 @@ class RabbitMQController extends Controller
             dispatch((new InsertWeekendHolidaysJob(is_array($payload) ? $payload : []))
                 ->onQueue($queueName)
                 ->onConnection('rabbitmq'));
-        } elseif ($queueName === 'processTempData_queue') {
-            dispatch((new ProcessTempDataJob(is_array($payload) ? $payload : []))
-                ->onQueue($queueName)
-                ->onConnection('rabbitmq'));
+        } elseif (in_array($queueName, ['processTempData_queue', 'processSandwichedHolidays_queue'], true)) {
+            // consumed by mbw-hr-attendance-processing-bg-service
+            app('queue')->connection('rabbitmq')->push(new RabbitMQJob(is_array($payload) ? $payload : ['payload' => $payload], $queueName), '', $queueName);
         } elseif ($queueName === 'processTempSalary_queue') {
             dispatch((new ProcessTempSalaryJob(is_array($payload) ? $payload : ['payload' => $payload]))
                 ->onQueue($queueName)
@@ -45,10 +43,6 @@ class RabbitMQController extends Controller
                 ->onConnection('rabbitmq'));
         } elseif ($queueName === 'confirmProvisionalEmployees_queue') {
             dispatch((new ConfirmProvisionalEmployeesJob(is_array($payload) ? $payload : ['payload' => $payload]))
-                ->onQueue($queueName)
-                ->onConnection('rabbitmq'));
-        } elseif ($queueName === 'processSandwichedHolidays_queue') {
-            dispatch((new ProcessSandwichedHolidaysJob(is_array($payload) ? $payload : ['payload' => $payload]))
                 ->onQueue($queueName)
                 ->onConnection('rabbitmq'));
         } elseif ($queueName === 'employeeTransferApply_queue') {
