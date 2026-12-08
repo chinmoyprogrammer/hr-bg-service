@@ -80,6 +80,16 @@ class ProcessTempSalaryJob extends Job implements ShouldQueue
             ->groupBy('employee_user_id')
             ->map(fn ($rows) => $rows->pluck('value', 'type'));
 
+        // unit (branch/department/section/sub-section) the summary filed each employee under this month;
+        // rows saved before these columns existed have none -> employee_official_information below
+        $unitByUser = DB::table('payroll_attendance_summary_values')
+            ->where('year', (int) $generateYear)
+            ->where('month', (int) $generateMonth)
+            ->whereNotNull('branch_id')
+            ->orderBy('id')
+            ->get(['employee_user_id', 'branch_id', 'department_id', 'section_id', 'sub_section_id'])
+            ->keyBy('employee_user_id');
+
         // employees whose meal count (type 28) HR typed on Attendance Summary Manual (fixed attendance);
         // every other count comes from hr-admin Meal Manage
         $manualMealUsers = DB::table('payroll_attendance_summary_values')
@@ -215,7 +225,7 @@ class ProcessTempSalaryJob extends Job implements ShouldQueue
             $userQuery->whereIn('id', $payload['employeeIds']);
         }
         $userQuery->lazy()
-            ->each(function ($user) use (&$PayrollPreSalarySheetDeduction, &$PayrollSalaryAdvanceLoanNOtherInstallment, &$PayrollSalarySheetHeadsTemp, $payload, &$EmployeePfContribution, &$PayrollSalarySheetTemp, &$PayrollAttendanceSummaryValues,$meal_rate, $summaryByUser, $manualMealUsers, $dueLoanRowsByUser, $pausedPrKeys, $othersDeductionsByUser, $negativeCarryByUser) {
+            ->each(function ($user) use (&$PayrollPreSalarySheetDeduction, &$PayrollSalaryAdvanceLoanNOtherInstallment, &$PayrollSalarySheetHeadsTemp, $payload, &$EmployeePfContribution, &$PayrollSalarySheetTemp, &$PayrollAttendanceSummaryValues,$meal_rate, $summaryByUser, $manualMealUsers, $dueLoanRowsByUser, $pausedPrKeys, $othersDeductionsByUser, $negativeCarryByUser, $unitByUser) {
                 $total_earning = $total_deductable = $net_salary_payable = 0;
                 $generateMonth = date('n', strtotime($payload['salary_calculate_month_year']));
                 $generateYear  = date('Y', strtotime($payload['salary_calculate_month_year']));
@@ -528,10 +538,8 @@ class ProcessTempSalaryJob extends Job implements ShouldQueue
                     $hasAitPause = $user->hasOfficialInformation->hasMealLoanAitPfEtcPauses()
                         ?->where('pause_month', $generateMonth)
                         ->where('pause_year', $generateYear)
-                        ->where(function ($q) {
-                            $q->where('pause_type', 4)      // 4 = ait deduction pause
-                              ->orWhere('approval_status', 1); // 1 = approved
-                        })
+                        ->where('pause_type', 4)       // 4 = ait deduction pause
+                        ->where('approval_status', 1)  // 1 = approved
                         ->exists() ?? 0;
                         Log::info("AIT hasAitPause: ",[$hasAitPause]);
 
@@ -584,8 +592,17 @@ class ProcessTempSalaryJob extends Job implements ShouldQueue
                 }
 
                 // employee PF calculaiton
+                // no PF when employed fewer calendar days of the salary month (joining date to month end) than the
+                // policy's pf_min_working_days (15 if unset; 0 = always). Separated employees are inactive and never
+                // reach here. Exactly the minimum still pays PF.
+                $pfMonthStart = date('Y-m-01', strtotime($payload['salary_calculate_month_year']));
+                $pfJoining    = $user->hasOfficialInformation->joining_date;
+                $daysEmployed = ($pfJoining && $pfJoining > $pfMonthStart)
+                    ? (int) date('t', strtotime($pfMonthStart)) - (int) date('j', strtotime($pfJoining)) + 1
+                    : (int) date('t', strtotime($pfMonthStart));
                 Log::info('user->hasOfficialInformation->employeePfPolicy', [$user->hasOfficialInformation->employeePfPolicy,$user->hasOfficialInformation->pf_eligibility_status]);
-                if ($user->hasOfficialInformation->pf_eligibility_status == 1 && $user->hasOfficialInformation->employeePfPolicy != null) {
+                if ($user->hasOfficialInformation->pf_eligibility_status == 1 && $user->hasOfficialInformation->employeePfPolicy != null
+                    && $daysEmployed >= (int) ($user->hasOfficialInformation->employeePfPolicy->pf_min_working_days ?? 15)) {
                     Log::info("Yesss");
                     $employeePfPolicyMaxDeduction = $user->hasOfficialInformation->employeePfPolicy?->max_deduction_amount ?? 1500; // 1500
                     // $employeePfPercentage = SalaryHead::where('id', 12)->first()->percentage;
@@ -840,13 +857,14 @@ class ProcessTempSalaryJob extends Job implements ShouldQueue
 
 
                 // employee total salary calculation
+                $unit = $unitByUser[$user->id] ?? $user->hasOfficialInformation;
                 $PayrollSalarySheetTemp[] = [
                     'employee_user_id' => $user->id,
-                    // unit snapshot at generation time; salarySheetGenerate copies it to the final sheet
-                    'branch_id' => $user->hasOfficialInformation->branch_id,
-                    'department_id' => $user->hasOfficialInformation->department_id,
-                    'section_id' => $user->hasOfficialInformation->section_id,
-                    'sub_section_id' => $user->hasOfficialInformation->sub_section_id,
+                    // unit from the attendance summary (EOI when it has none); salarySheetGenerate copies it to the final sheet
+                    'branch_id' => $unit->branch_id,
+                    'department_id' => $unit->department_id,
+                    'section_id' => $unit->section_id,
+                    'sub_section_id' => $unit->sub_section_id,
                     'total_earning' => $total_earning,
                     'total_deductable' => $total_deductable,
                     'gross_payable' => $gross_payable,
