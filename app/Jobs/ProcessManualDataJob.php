@@ -132,14 +132,10 @@ class ProcessManualDataJob extends Job implements ShouldQueue
         ->where(function ($q) use ($endDate) {
                 $q->whereRaw('joining_date IS NOT NULL AND  joining_date <= ?', [$endDate]);
         })
-        // Inactive users (users.status = 0) must not get attendance entries.
-        ->whereExists(function ($q) {
-            $q->select(DB::raw(1))
-                ->from('users')
-                ->whereColumn('users.id', 'employee_official_information.employee_user_id')
-                ->where('users.status', 1);
-        })
+        // Active users, plus separated ones up to their last working day (checked per date below)
+        ->employedFrom($startBoundary)
         ->get();
+        $lastWorkingDays = EmployeeOfficialInformation::lastWorkingDays($officialInfos->pluck('employee_user_id'));
 
         $shifts = Shift::whereNull('deleted_at')
                 ->whereNull('deleted_by')
@@ -245,17 +241,24 @@ class ProcessManualDataJob extends Job implements ShouldQueue
         $payrollKeyIndex     = [];
         $leaveLogKeyIndex    = [];
 
+        $orgHistories = EmployeeOfficialInformation::orgHistories($officialInfos->pluck('employee_user_id'), $endDate);
+
         foreach ($officialInfos as $row) {
             $empLeaveDetails = $leaveApplicationDetails->get($row->employee_user_id);
             $otRequisition   = $otRequisitions->get($row->employee_user_id);
+            $currentOrg      = $row->only(EmployeeOfficialInformation::ORG_FIELDS);
 
             // Only process dates that were submitted for this employee
             $empDates = array_filter(
                 $dates,
                 fn($d) => isset($manualPunchMap[$row->employee_user_id . '|' . $d])
+                    && EmployeeOfficialInformation::employedOn($row->employee_user_id, $d, $lastWorkingDays)
             );
 
             foreach ($empDates as $date) {
+                // The row gets the org the employee had on $date (never saved back to official info)
+                $row->forceFill(EmployeeOfficialInformation::orgOn($orgHistories, $row->employee_user_id, $date) ?? $currentOrg);
+
                 // Dates whose only punch was consumed as the previous day's night-shift
                 // checkout carry over as Incomplete In + 12/13 instead of Absent.
                 $carryOverNightStatus = $carryOverKeys[$row->employee_user_id . '|' . $date] ?? null;
@@ -321,6 +324,7 @@ class ProcessManualDataJob extends Job implements ShouldQueue
                     }
                 }
             }
+            $row->forceFill($currentOrg);
         }
 
         // ── Bulk insert attendance ────────────────────────────────────────────
