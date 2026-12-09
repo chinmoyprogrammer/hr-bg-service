@@ -64,6 +64,10 @@ class RabbitMQJob extends Job implements ShouldQueue
             (new OldErpSalarySetupSyncJob(is_array($this->data) ? $this->data : []))->handle();
             return;
         }
+        if ($this->queueName === 'oldErpSalaryJournalSync_queue') {
+            (new OldErpSalaryJournalSyncJob(is_array($this->data) ? $this->data : []))->handle();
+            return;
+        }
         if ($this->queueName === 'oldErpAttendanceSync_queue') {
             (new OldErpAttendanceSyncJob(is_array($this->data) ? $this->data : []))->handle();
             return;
