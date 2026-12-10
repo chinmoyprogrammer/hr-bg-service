@@ -73,6 +73,11 @@ class ProcessSandwichedHolidaysJob extends Job implements ShouldQueue
     private const WEEKEND_HOLIDAY_TYPE_ID = 8;
     private const PRESENT_STATUS_CODE = 1;
     private const ABSENT_STATUS_CODE = 0;
+    // Outdoor Service: full, 1st half, 2nd half (hr-admin-backend OdsDayRules)
+    private const ODS_STATUS_CODES = [29, 30, 31];
+    private const SPL_STATUS_CODES = [24, 32, 33]; // Special Leave, SPL(FH), SPL(SH)
+
+    private int $currentEmployeeUserId = 0; // the employee processEmployee() is on, for isAbsent()
 
     /**
      * @param array $payload
@@ -171,6 +176,7 @@ class ProcessSandwichedHolidaysJob extends Job implements ShouldQueue
         Carbon $monthEnd
     ): void {
         $employeeUserId = $employee->employee_user_id;
+        $this->currentEmployeeUserId = (int) $employeeUserId;
 
         Log::debug("Processing employee {$employeeUserId} for sandwiched holidays");
 
@@ -183,6 +189,7 @@ class ProcessSandwichedHolidaysJob extends Job implements ShouldQueue
             ->whereBetween('date', [$startDate->toDateString(), $endDate->toDateString()])
             ->where('status', 'Active')
             ->where('employee_user_id', $employeeUserId)
+            ->whereNull('bridged_leave_application_id') // bridged by an approved leave: a leave day, never merged or restored here
             ->where(function ($q) {
                 $q->where(function ($q) {
                     $q->whereNull('deleted_at')->whereNull('deleted_by');
@@ -199,11 +206,26 @@ class ProcessSandwichedHolidaysJob extends Job implements ShouldQueue
         $bridged = $rows->filter(fn ($h) => $h->deleted_by !== null)->groupBy('date');
         Log::info('holidays raw: ', ['holidays' => $holidays]);
 
-        $attendance = EmployeeAttendance::with('employeeAttendanceStatusLog')
+        // Only active rows and logs: an approved ODS (or a correction) soft-deletes the
+        // day's old Absent log, and reading it would still merge the weekend beside it.
+        $attendance = EmployeeAttendance::with(['employeeAttendanceStatusLog' => function ($q) {
+                $q->whereNull('deleted_at');
+            }])
             ->where('employee_user_id', $employeeUserId)
+            ->whereNull('deleted_at')
             ->whereBetween('date', [$startDate->toDateString(), $endDate->toDateString()])
+            ->orderBy('id')
             ->get()
             ->keyBy('date');
+
+        // A day merged into Absent (absent_bridge = 1) whose holiday row is active again: the weekend / holidays were
+        // made anew (weekend changed, holiday re-entered), which leaves the merged attendance behind. It is bridged
+        // all the same, with the active rows, so a merge that no longer holds is restored below.
+        foreach ($attendance as $dateStr => $att) {
+            if ((int) $att->absent_bridge === 1 && !$bridged->has($dateStr) && $holidays->has($dateStr)) {
+                $bridged->put($dateStr, $rows->where('date', $dateStr)->values());
+            }
+        }
 
         // Dates already resolved (deleted+recalculated) in this run, so both
         // rules see a consistent picture and we never process the same date twice.
@@ -298,6 +320,10 @@ class ProcessSandwichedHolidaysJob extends Job implements ShouldQueue
 
         if ($this->wasPresent($holiday->date, $attendance)) {
             Log::info("Employee {$employeeUserId} was present on {$holiday->date}, skipping");
+            return;
+        }
+        if ($this->hasApprovedSpecialLeave($employeeUserId, $holiday->date)) {
+            Log::info("Employee {$employeeUserId} has approved special leave on {$holiday->date}, skipping");
             return;
         }
 
@@ -416,6 +442,10 @@ class ProcessSandwichedHolidaysJob extends Job implements ShouldQueue
                     Log::info("Employee {$employeeUserId} has weekend duty on {$dateStr}, skipping");
                     continue;
                 }
+                if ($this->hasApprovedSpecialLeave($employeeUserId, $dateStr)) {
+                    Log::info("Employee {$employeeUserId} has approved special leave on {$dateStr}, skipping");
+                    continue;
+                }
                 $this->markDateAbsent($employee, $dateStr);
                 $resolvedDates[$dateStr] = true;
             }
@@ -513,6 +543,20 @@ class ProcessSandwichedHolidaysJob extends Job implements ShouldQueue
     }
 
     /**
+     * markDateAbsent writes a plain Absent row (no AttendanceProcessingService), which would drop the SPL status of
+     * a day given as Special Leave while its SPL row stays approved and charged: such a day is never merged.
+     */
+    private function hasApprovedSpecialLeave(int $employeeUserId, string $dateStr): bool
+    {
+        return DB::table('employee_special_leaves')
+            ->where('employee_user_id', $employeeUserId)
+            ->where('leave_date', $dateStr)
+            ->where('acceptance_status', 1)
+            ->whereNull('deleted_at')
+            ->exists();
+    }
+
+    /**
      * A day is Absent if its attendance row has a status-log entry with
      * attendance_status = 0 (Absent).
      */
@@ -523,7 +567,18 @@ class ProcessSandwichedHolidaysJob extends Job implements ShouldQueue
             return false;
         }
 
-        return $this->hasStatus($dateStr, $attendance, self::ABSENT_STATUS_CODE);
+        // An ODS (outdoor service) day is a working day even when a half of it is
+        // judged Absent, so it never sandwiches a weekend/holiday.
+        // A Special Leave day (24, or a half 32 / 33) is paid leave, not an absence, so it never sandwiches one
+        // either: checked by its status and by the approved request (the status may not be written yet).
+        foreach ([...self::ODS_STATUS_CODES, ...self::SPL_STATUS_CODES] as $code) {
+            if ($this->hasStatus($dateStr, $attendance, $code)) {
+                return false;
+            }
+        }
+
+        return $this->hasStatus($dateStr, $attendance, self::ABSENT_STATUS_CODE)
+            && !$this->hasApprovedSpecialLeave($this->currentEmployeeUserId, $dateStr);
     }
 
     /**

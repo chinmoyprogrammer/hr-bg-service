@@ -62,9 +62,9 @@ class AttendanceProcessingService
         ?int        $createdUserId = null
     ): array {
 
-        $this->systemUserId = $createdUserId ?? $this->systemUserId;
+        // Singleton: reset every call, or a manual run's user id leaks into later system runs
+        $this->systemUserId = $createdUserId ?? (int) env('SYSTEM_USER_ID', 566);
 
-        Log::info('Attendance processing started for employee:', ['employee_user_id' => $row->employee_user_id, 'date' => $date]);
         $this->isAbsentInFirstHalf = false;
         $this->manualOutOnly = false;
         $this->leave_application_id = null;
@@ -83,9 +83,23 @@ class AttendanceProcessingService
         $this->source = 'biometric';
         $this->remarks = null;
 
+        // A Special Leave (head 3) leave made from an approved SPL request shows through the request (24 / 32 / 33,
+        // see applyApprovedSpecialLeave), not as Leave (8 / 4 / 6); otherwise the request would look not applied.
+        $isSplLeaveDay = fn ($detail) => (int) $detail->leave_head_id === 3 && $detail->leave_date == $date;
+        if ($leaveApplicationDetails?->contains($isSplLeaveDay)
+            && DB::table('employee_special_leaves')->where('employee_user_id', $row->employee_user_id)->where('leave_date', $date)
+                ->where('acceptance_status', 1)->whereNull('deleted_at')->exists()) {
+            $leaveApplicationDetails = $leaveApplicationDetails->reject($isSplLeaveDay);
+        }
+
         // ── Manual punch override ─────────────────────────────────────────────────
         if ($manualPunch) {
-            $outDate = $manualPunch['out_date'] ?? $date;
+            // a zero / empty out_date (e.g. "0000-00-00 00:00:00" from a correction) means the same day;
+            // left as is it parses to year -1 and the out punch lands before everything (FH absent etc.)
+            if (empty($manualPunch['out_date']) || str_starts_with((string) $manualPunch['out_date'], '0000-00-00')) {
+                $manualPunch['out_date'] = $date;
+            }
+            $outDate = $manualPunch['out_date'];
             $fakeTemps = collect();
             if (!empty($manualPunch['in_time'])) {
                 $fakeTemps->push((object)[
@@ -104,7 +118,6 @@ class AttendanceProcessingService
             $this->remarks = $manualPunch['remarks'] ?? null;
         }
 
-        Log::warning('tempAtt:', ['tempAtt employeeAttendanceTemps:'=>$row->employeeAttendanceTemps]);
 
         $now = date('Y-m-d H:i:s');
 
@@ -116,7 +129,6 @@ class AttendanceProcessingService
             'leaveAchieveLogs'    => [],
             'skip'                => false,
         ];
-        Log::warning('shift:', ['employee shift object'=>$shift]);
 
         if ($row->joining_date && strtotime($date) < strtotime($row->joining_date)) {
             Log::warning('Attendance processing skipped because employee joined after this date.', [
@@ -155,7 +167,6 @@ class AttendanceProcessingService
         // pre-pass in PreviousDayOutPunchUpdateService, before this service is called.
         // This service only ever handles a single day's own attendance.
         [$first, $last, $lastBeforeCutoff] = $this->resolveFirstLastPunch($row, $date, $shift);
-        Log::info('first after resolveFirstLastPunch:', ['first'=>$first, 'last'=>$last, 'lastBeforeCutoff'=>$lastBeforeCutoff]);
 
         // ── Manual/corrected entries: bypass the cutoff-window heuristic ──────────
         // resolveFirstLastPunch() exists to disambiguate NOISY multi-punch biometric
@@ -167,7 +178,6 @@ class AttendanceProcessingService
         // first/last directly from the submission instead, for both shift types.
         if ($manualPunch) {
             [$first, $last, $lastBeforeCutoff] = $this->resolveManualFirstLast($manualPunch, $date);
-            Log::info('first/last overridden from manual submission:', ['first'=>$first, 'last'=>$last]);
         }
 
         // ── No punches at all: absent / leave / holiday ───────────────────────────
@@ -175,13 +185,6 @@ class AttendanceProcessingService
             // A date whose only punch was consumed by PreviousDayOutPunchUpdateService as
             // the previous day's night checkout is treated like any no-punch day (Absent /
             // leave / holiday). The 12/13 already sits on the previous day's row.
-            Log::info('AttendanceProcessingService treating as absent: no first punch after cutoff', [
-                'employee_user_id' => $row->employee_user_id ?? null,
-                'emp_code' => $row->emp_code ?? null,
-                'date' => $date,
-                'last_before_cutoff' => $lastBeforeCutoff->punch_datetime ?? null,
-                'is_overnight' => (int) ($shift->is_overnight ?? 0),
-            ]);
             $statusesForLog = $this->resolveAbsentStatuses(
                 $date, $leaveApplicationDetails, $publicHoliday, $empHoliday
             );
@@ -194,14 +197,11 @@ class AttendanceProcessingService
             $result['statusLogs'] = $this->buildStatusLogRows(
                 $row->employee_user_id, $date, $now, $statusesForLog
             );
-            Log::info('after buildStatusLogRows:', ['statusLogs'=>$result['statusLogs']]);
             // Still build a bare attendance row so the date is recorded
             $result['attendance'] = $this->buildAttendanceRow(
                 $row, $date, $shift, null, null, null, false, $publicHoliday, $empHoliday, 0, $now
             );
-            Log::info('after buildAttendanceRow:', ['attendance'=>$result['attendance']]);
             $result['rowKey'] = $this->makeRowKey($row->emp_code, $row->employee_user_id, $date, null, null, $now);
-            Log::info('after makeRowKey:', ['rowKey'=>$result['rowKey']]);
             //Log::warning('Debug attendance:', ['attendance'=>$result['attendance']]);
             return $result;
         }
@@ -215,11 +215,9 @@ class AttendanceProcessingService
             // defer it to "resolved on next day" the way the biometric cron flow does.
             $outDate = $last ? Carbon::parse($last->punch_datetime)->format('Y-m-d') : null;
         }
-        Log::warning('before overnight shift', [$result]);
         if($this->isManual==1 || $this->isCorrected==1){
             $this->handleOvernightCheckoutForNormalShiftManualOrCurrection($row,$date,$outDate,$shift,$first,$last,$statusesForLog,
             $result,$now);
-            Log::info('after handleOvernightCheckoutForNormalShift check', [$result]);
         }
         
 
@@ -227,7 +225,6 @@ class AttendanceProcessingService
         // Removed: the previous-day checkout update + current-day skip for night
         // shifts is now performed by PreviousDayOutPunchUpdateService (pre-pass).
         // The caller skips such dates via the skip-keys returned by that service.
-        Log::warning('after overnight shift', [$result]);
         // ── Shift defaults ────────────────────────────────────────────────────────
         $shiftStart = $shift->clock_in      ?? '09:00:00';
         $shiftEnd   = $shift->clock_out     ?? '18:00:00';
@@ -240,7 +237,18 @@ class AttendanceProcessingService
         $outDate = $last  ? Carbon::parse($last->punch_datetime)->format('Y-m-d')  : null;
 
         //dd('--->>>>',$first, $last, $lastBeforeCutoff,'<<<<----');
-        Log::info('first after resolveFirstLastPunch:', ['first'=>$first, 'last'=>$last, 'lastBeforeCutoff'=>$lastBeforeCutoff]);
+
+        // Approved full-day leave wins over any punch (decision 2026-12-01): the day is Leave (8) only, times kept;
+        // no present / late / absent / early out / holiday duty / OT. Holiday / weekend still wins over the leave.
+        // To count the day as worked, the leave has to be deleted or reversed.
+        $fullDayLeave = (!$publicHoliday && !$empHoliday)
+            ? $leaveApplicationDetails?->where('first_second_half', 8)->firstWhere('leave_date', $date)
+            : null;
+        if ($fullDayLeave) {
+            $this->leave_application_id = $fullDayLeave->leave_application_id;
+            $statusesForLog = [8];
+            $result['payrollAccruedItems'] = []; // no night duty allowance (handleOvernightCheckout... above)
+        } else {
         $this->applyHolidayDutyStatuses(
             $row, $date, $publicHoliday, $empHoliday, $holidayDutyRequisitions,
             $statusesForLog, $result, $now, $first
@@ -289,6 +297,7 @@ class AttendanceProcessingService
                 }
             }
         }
+        } // end full-day leave
 
         // ── OT calculation ────
         $transferedToOTStatus = false;
@@ -310,8 +319,6 @@ class AttendanceProcessingService
         $rowKey = $this->makeRowKey($row->emp_code, $row->employee_user_id, $date, $inTime, $outTime, $now);
 
         // ── Assemble result ───────────────────────────────────────────────────────
-        Log::info('before assemble result', [$row, $date, $shift, $inTime, $outDate, $outTime,
-            $transferedToOTStatus, $publicHoliday, $empHoliday, $isJoin, $now, $workingHours]);
         $result['rowKey']    = $rowKey;
         $result['attendance'] = $this->buildAttendanceRow(
             $row, $date, $shift, $inTime, $outDate, $outTime,
@@ -324,26 +331,23 @@ class AttendanceProcessingService
 
         //..... Deactivate user if mentioned in the separation application [start]
 
-        if(strtotime(date('Y-m-d').' '.$shift->clock_out) <= strtotime($now) && $last != null)
+        // this employee's own approved after_checkout separation, once its effective date's shift is over and they punched
+        $separationApplication = $row->pendingAfterCheckoutSeparation;
+        // night shift: the out is back-filled from the next morning, so the day's own $last stays null
+        if ($separationApplication && $shift && ($last != null || (!empty($shift->is_overnight) && $first != null))
+            && $separationApplication->effective_date->format('Y-m-d') <= $date
+            && strtotime($date . ' ' . $shift->clock_out . (!empty($shift->is_overnight) ? ' +1 day' : '')) <= strtotime($now))
         {
-        
-            //.. find the separation application
-            $separationApplication = $row->hasSeparationApplication?->where('action_type', 'after_checkout')->first();
-            if ($separationApplication?->action_type === 'after_checkout') {
-                $separationApplicationInsertData = [
-                    'status' => 0,
-                    'login_eligibility' => 0,
-                ];
-                \App\Models\User::where('employee_user_id', $row->employee_user_id)->update($separationApplicationInsertData);
-                // update the separation application status
-                $separationApplication->update([
-                    'status' => 'Approved',
-                    'approval_status' => 1,
-                    'approve_reject_date' => date('Y-m-d'),
-                    'employee_status_updated' => 1,
-                ]);
+            \App\Models\User::where('id', $row->employee_user_id)->update([
+                'status' => 0,
+                'login_eligibility' => 0,
+            ]);
+            $separationApplication->update(['employee_status_updated' => 1]);
+            try {
                 // deactivate the employee from ZKBio
-                deactivateEmployeeFromDevice($row->emp_code_old == 0 ? $row->emp_code_old : $row->emp_code);
+                deactivateEmployeeFromDevice($row->emp_code_old != 0 ? $row->emp_code_old : $row->emp_code);
+            } catch (\Exception $e) {
+                Log::error('deactivateEmployeeFromDevice error', ['deactivateEmployeeFromDevice' => $e]);
             }
         }
 
@@ -359,15 +363,12 @@ class AttendanceProcessingService
 
     private function resolveFirstLastPunch(object $row, string $date, ?object $shift): array
     {
-        Log::warning('resolveFirstLastPunch:9999', ['resolveFirstLastPunch'=>$row]);
         if (!$shift || $row->employeeAttendanceTemps->isEmpty()) {
             return [null, null, null];
         }
-Log::warning('resolveFirstLastPunch 1 :', ['resolveFirstLastPunch'=>$row]);
         // Build a window for the check-in period
         $start = Carbon::parse($date.' '.$shift->start_check_in_time);
         $end   = Carbon::parse($date.' '.$shift->end_check_in_time);
-Log::warning('resolveFirstLastPunch 2 :', ['resolveFirstLastPunch'=>$row]);
         // Split punches by a fixed 05:00 cutoff:
         // - keep punches at/after 05:00:00 for normal first/last selection
         // - from 00:00:00 to 04:59:59 keep only the latest one
@@ -391,18 +392,15 @@ Log::warning('resolveFirstLastPunch 2 :', ['resolveFirstLastPunch'=>$row]);
             return [null, null, null];
         }
 
-         Log::warning('resolveFirstLastPunch 3 :', ['resolveFirstLastPunch'=>$row]);
 
         $cutoffTime = $shift->start_check_in_time;
 
         $beforeCutoff = $temps->filter(function ($t) use ($cutoffTime) {
             return Carbon::parse($t->punch_datetime)->format('H:i:s') < $cutoffTime;
         })->values();
-Log::warning('resolveFirstLastPunch 4 :', ['resolveFirstLastPunch'=>$row]);
         $afterCutoff = $temps->filter(function ($t) use ($cutoffTime) {
             return Carbon::parse($t->punch_datetime)->format('H:i:s') >= $cutoffTime;
         })->values();
-Log::warning('resolveFirstLastPunch 5 :', ['resolveFirstLastPunch'=>$row]);
         $checkInWindowPunches = $afterCutoff->filter(function ($t) use ($start, $end) {
             $punchTime = Carbon::parse($t->punch_datetime);
             return $punchTime->betweenIncluded($start, $end);
@@ -424,12 +422,10 @@ Log::warning('resolveFirstLastPunch 5 :', ['resolveFirstLastPunch'=>$row]);
         $lastBeforeCutoff = $beforeCutoff->last();
         $first = $cleanedAfterCutoff->first();
         $last = $cleanedAfterCutoff->last();
-Log::warning('resolveFirstLastPunch 6 :', ['resolveFirstLastPunch'=>$row]);
         if (!$first && $lastBeforeCutoff) {
             $first = null;
             $last = null;
         }
-Log::warning('resolveFirstLastPunch 7 :', ['resolveFirstLastPunch'=>$row]);
         if ($first && $last) {
             $firstTrimmed = Carbon::parse((string) $first->punch_datetime)->startOfMinute();
             $lastTrimmed = Carbon::parse((string) $last->punch_datetime)->startOfMinute();
@@ -437,13 +433,18 @@ Log::warning('resolveFirstLastPunch 7 :', ['resolveFirstLastPunch'=>$row]);
                 $last = null;
             }
         }
-Log::warning('resolveFirstLastPunch 8 :', [$first , $last]);
 
 
         if ($first && $last && strtotime($date.' '.$shift->clock_in.'+ 10 minutes') >= strtotime($last->punch_datetime)) {
             $last = null;
         }
 
+        // Night shift: the checkout is the next morning's punch (PreviousDayOutPunchUpdateService back-fills it).
+        // A later punch the same evening (19:45 in, 22:14) is mid-shift, not an out — taking it as one made the
+        // day Absent (2 half days). Decision 2026-12-03.
+        if ($first && !empty($shift->is_overnight)) {
+            $last = null;
+        }
 
         // $cleanedTemps = $afterCutoff;
         // if ($lastBeforeCutoff) {
@@ -456,7 +457,6 @@ Log::warning('resolveFirstLastPunch 8 :', [$first , $last]);
 
 
 
-        Log::warning('In Out times with cutoff time', ['payload' => [$first, $last,$lastBeforeCutoff]]);
 
         return [$first, $last,$lastBeforeCutoff];
     }
@@ -571,10 +571,6 @@ Log::warning('resolveFirstLastPunch 8 :', [$first , $last]);
         $isOvernightShift = (int) ($shift->is_overnight ?? 0) === 1;
         $carryOverStatus  = $isOvernightShift ? 12 : 13; // Night Duty (checkout) vs Over Night Duty
 
-        Log::info('handleOvernightCheckoutForNormalShiftManualOrCurrection', [
-            'is_overnight_shift' => $isOvernightShift,
-            'carry_over_status'  => $carryOverStatus,
-        ]);
 
         if (!in_array($carryOverStatus, $statusesForLog, true)) {
             $statusesForLog[] = $carryOverStatus;
@@ -667,24 +663,11 @@ Log::warning('resolveFirstLastPunch 8 :', [$first , $last]);
         // which runs before this): $first is actually the out-punch, so there is no valid
         // check-in time to judge lateness. Keep Present, but skip Late + late deduction.
         if (in_array(10, $statusesForLog, true)) {
-            Log::info('AttendanceProcessingService skipped Late: Incomplete In (status 10), keep Present', [
-                'employee_user_id' => $row->employee_user_id ?? null,
-                'date' => $date,
-                'first_punch' => $first->punch_datetime ?? null,
-                'last_punch' => $last->punch_datetime ?? null,
-                'statuses_for_log' => $statusesForLog,
-            ]);
             return;
         }
 
         if ($punchTime > $graceEnd) {
             $statusesForLog[] = 2; //Late
-            Log::info('AttendanceProcessingService marked Late', [
-                'employee_user_id' => $row->employee_user_id ?? null,
-                'date' => $date,
-                'first_punch' => $first->punch_datetime ?? null,
-                'grace_end' => date('Y-m-d H:i:s', $graceEnd),
-            ]);
             $this->processLateDeduction($row, $date, $shift, $first, $last, $now);
         }
     }
@@ -706,14 +689,6 @@ Log::warning('resolveFirstLastPunch 8 :', [$first , $last]);
             $row->lateDays->count() % ($lateDeductionPolicy->max_late_days + 1)===0
         ]); */
 
-        Log::info('lateDeductionPolicy:', [
-            'deduction_basis'=>$lateDeductionPolicy->deduction_basis, 
-            'check_exist'=>empty($row->lateDays),
-            'count'=>$row->lateDays->count(),
-            'max_late' => $lateDeductionPolicy->max_late_days + 1,
-            'data' => $row->lateDays,
-            'row' => $row
-        ]);
         $totalLateDays = $row->lateDays->count() + 1;
 
         if ($lateDeductionPolicy->deduction_basis === 'Day' && !empty($row->lateDays) && $totalLateDays > $lateDeductionPolicy->max_late_days)
@@ -810,7 +785,6 @@ Log::warning('resolveFirstLastPunch 8 :', [$first , $last]);
         if(!$anyHoliday){
             return;
         }
-        Log::warning('anyHoliday: = >'.$anyHoliday.'<');
         if ($anyHoliday && $first && $row->employeeAttendanceTemps->count() > 0) {
             $statusesForLog[] = $empHoliday ? 20 : 21; // Weekend Duty / Public Holiday Duty
             $statusesForLog[] = 14;                     // Holiday Duty
@@ -818,7 +792,6 @@ Log::warning('resolveFirstLastPunch 8 :', [$first , $last]);
 
         $dutyOnDate = $holidayDutyRequisitions->where('duty_date', $date);
 
-        Log::warning('Holiday Duty:', ['dutyOnDate'=>$dutyOnDate]);
 
         $hasApprovedRequisition = optional($dutyOnDate)
             ->where('employee_user_id', $row->employee_user_id)
@@ -853,6 +826,7 @@ Log::warning('resolveFirstLastPunch 8 :', [$first , $last]);
                 'leave_head_id'=>5,
                 'leave_policy_id'=>$row->leave_policy_id,
                 'fiscal_year'=> $fiscalYear,
+                'valid_until'=> "$fiscalYear-12-31", // like every other head's row
                 'created_user_id'=> $this->systemUserId,
                 'achived_this_year'=>1,
                 'current_balance'=>1
@@ -882,8 +856,10 @@ Log::warning('resolveFirstLastPunch 8 :', [$first , $last]);
             'employee_leave_balance_id' => $balanceStat?->id,
         ];
 
-        // Festival holiday cash incentive
-        if ($publicHoliday && $publicHoliday->holiday_type_id == 10) {
+        // Festival holiday duty: 1 day's pay on top of the CPL above (other holiday types earn CPL only).
+        // holiday_types has one festival_holiday row per year (10 = 2026, 40 = 2027 ...), so match by title.
+        // Only reached on approved duty days, so no cache (the service is a singleton in a long-running worker).
+        if ($publicHoliday && DB::table('holiday_types')->where('id', $publicHoliday->holiday_type_id)->where('title', 'festival_holiday')->exists()) {
             $result['payrollAccruedItems'][] = [
                 'employee_user_id'       => $row->employee_user_id,
                 'branch_id'              => $row->branch_id,
@@ -891,10 +867,11 @@ Log::warning('resolveFirstLastPunch 8 :', [$first , $last]);
                 'section_id'             => $row->section_id,
                 'sub_section_id'         => $row->sub_section_id,
                 'employee_attendance_id' => null,
-                'amount'                 => ($row->gross_salary / date('t')) * ($row->employeeOtPolicy->multiplier ?? 1) * 2,
+                // one day's gross, in the duty date's month (not the month the job runs)
+                'amount'                 => round($row->gross_salary / date('t', strtotime($date)), 2),
                 'type'                   => 8, // Festival Duty Allowance
-                'month'                  => date('m'),
-                'year'                   => date('Y'),
+                'month'                  => date('m', strtotime($date)),
+                'year'                   => date('Y', strtotime($date)),
                 'date'                   => $date,
                 'created_user_id'        => $this->systemUserId,
                 'created_at'             => $now,
@@ -909,13 +886,6 @@ Log::warning('resolveFirstLastPunch 8 :', [$first , $last]);
     private function applyIncompleteInOutStatus(
         string $date, ?object $shift, ?object $first, ?object $last, array &$statusesForLog
     ): void {
-        Log::info('AttendanceProcessingService IncompleteInOut check', [
-            'date' => $date,
-            'first' => $first->punch_datetime ?? null,
-            'last' => $last->punch_datetime ?? null,
-            'start_check_in_time' => $shift->start_check_in_time ?? null,
-            'first_half_day' => $shift->first_half_day ?? null,
-        ]);
         if (!$shift || !$first || $last) {
             return;
         }
@@ -926,16 +896,8 @@ Log::warning('resolveFirstLastPunch 8 :', [$first , $last]);
             strtotime($first->punch_datetime) <= strtotime($date . ' ' . $shift->first_half_day)
         ) {
             $statusesForLog[] = 11; // Incomplete Out
-            Log::info('AttendanceProcessingService marked Incomplete Out (11)', [
-                'date' => $date,
-                'first' => $first->punch_datetime ?? null,
-            ]);
         } else {
             $statusesForLog[] = 10; // Incomplete In
-            Log::info('AttendanceProcessingService marked Incomplete In (10)', [
-                'date' => $date,
-                'first' => $first->punch_datetime ?? null,
-            ]);
         }
     }
 
@@ -1164,7 +1126,6 @@ Log::warning('resolveFirstLastPunch 8 :', [$first , $last]);
         ?object $publicHoliday, ?object $empHoliday,
         int $isJoin, string $now, float $workingHours = 0
     ): array {
-        Log::info('leave id: '.$this->leave_application_id);
         $rosterId = $row->hasRosterAssignment?->first()?->roster_id ?? null;
         return [
             'emp_code'                                   => $row->emp_code,
@@ -1223,36 +1184,136 @@ Log::warning('resolveFirstLastPunch 8 :', [$first , $last]);
     }
 
     /**
-     * Special Leave (SPL, 24) is approved in hr-admin-backend on an absent day (0 / 15) and kept in
-     * employee_special_leaves. Every job that rebuilds a day comes through here, so an approved SPL
-     * is re-applied when the day is still absent. Present, late or leave on the day wins over SPL.
+     * Special Leave is approved in hr-admin-backend and kept in employee_special_leaves (day_part 8 full, 4 1st half,
+     * 6 2nd half). Every job that rebuilds a day comes through here, so an approved SPL is re-applied:
+     * - full day on a still absent day (0 / 15, nothing worked or on leave) => 24 SPL
+     * - a half: its half absent code goes, 3 => 32 SPL(FH) Special Leave (1st Half), 5 => 33 SPL(SH) Special Leave (2nd Half).
+     *   On a day with nothing worked (0 / 15) the day first becomes 3 + 5, so the other half stays half absent.
+     * Present, late or leave on the day or half wins over SPL. An approved SPL that can no longer be applied
+     * (e.g. an incomplete in/out corrected to present) is removed and its days go back to the SPL balance.
      */
     private function applyApprovedSpecialLeave(int $employeeUserId, string $date, array $statuses): array
     {
         static $tableExists = null; // the table comes with hr-admin-backend's migration; never break attendance before it exists
+        static $hasDayPart = null;
         $absentCodes = [0, 15];
+        $halfAbsentCode = [4 => 3, 6 => 5];
+        $splCode = [4 => 32, 6 => 33];
 
-        if (!array_intersect($statuses, $absentCodes) || array_intersect($statuses, [1, 2, 8])) {
-            return $statuses;
-        }
         $tableExists ??= Schema::hasTable('employee_special_leaves');
         if (!$tableExists) {
             return $statuses;
         }
+        $hasDayPart ??= Schema::hasColumn('employee_special_leaves', 'day_part');
 
-        $approved = DB::table('employee_special_leaves')
+        // read even on a present day: that is when an approved SPL has to be taken back
+        $spls = DB::table('employee_special_leaves')
             ->where('employee_user_id', $employeeUserId)
             ->where('leave_date', $date)
             ->where('acceptance_status', 1) // approved
             ->whereNull('deleted_at')
-            ->exists();
-        if (!$approved) {
+            ->get(['id', $hasDayPart ? 'day_part' : DB::raw('8 as day_part')]);
+        if ($spls->isEmpty()) {
             return $statuses;
         }
+        $parts = $spls->map(fn ($spl) => (int) $spl->day_part)->all();
 
-        $statuses = array_values(array_diff($statuses, $absentCodes));
-        $statuses[] = 24; // Special Leave
+        $fullAbsent = array_intersect($statuses, $absentCodes) && !array_intersect($statuses, [1, 2, 8]);
+        if ($fullAbsent && in_array(8, $parts, true)) {
+            $statuses = array_values(array_diff($statuses, $absentCodes));
+            $statuses[] = 24; // Special Leave
+        } elseif ($halves = array_intersect([4, 6], $parts)) {
+            if ($fullAbsent) {
+                $statuses = array_merge(array_values(array_diff($statuses, $absentCodes)), [3, 5]);
+            }
+            foreach ($halves as $part) {
+                if (in_array($halfAbsentCode[$part], $statuses)) {
+                    $statuses = array_values(array_diff($statuses, [$halfAbsentCode[$part]]));
+                    $statuses[] = $splCode[$part];
+                }
+            }
+        }
+
+        $notApplied = $spls->filter(fn ($spl) => !in_array((int) $spl->day_part === 8 ? 24 : $splCode[(int) $spl->day_part], $statuses));
+        if ($notApplied->isNotEmpty()) {
+            $this->removeSpecialLeave($employeeUserId, $date, $notApplied);
+        }
         return $statuses;
+    }
+
+    // The day is no longer absent: the SPL rows are soft deleted and their days (full 1, half 0.5) go back to the
+    // SPL balance (leave head 3) of the day's fiscal year, the row hr-admin-backend charged on approval.
+    // shortcut: runs before the job writes the day; if that write then fails the next rebuild of the day still finds it present.
+    private function removeSpecialLeave(int $employeeUserId, string $date, Collection $spls): void
+    {
+        $now = date('Y-m-d H:i:s');
+        DB::transaction(function () use ($employeeUserId, $date, $spls, $now) {
+            $days = 0;
+            foreach ($spls as $spl) {
+                $removed = DB::table('employee_special_leaves')->where('id', $spl->id)->whereNull('deleted_at')->update([
+                    'deleted_at'     => $now,
+                    'deleted_by'     => $this->systemUserId,
+                    'action_remarks' => DB::raw("CONCAT(COALESCE(action_remarks, ''), ' [Removed on recalculation: the day is no longer absent]')"),
+                    'updated_at'     => $now,
+                ]);
+                $days += $removed ? ((int) $spl->day_part === 8 ? 1 : 0.5) : 0;
+            }
+            if (!$days) {
+                return;
+            }
+            $this->removeSpecialLeaveLeaveDays($employeeUserId, $date, $spls, $now);
+            $policyId = DB::table('employee_official_information')->where('employee_user_id', $employeeUserId)->whereNull('deleted_at')->value('leave_policy_id');
+            $balanceId = DB::table('employee_leave_balances')
+                ->where('employee_user_id', $employeeUserId)
+                ->where('leave_head_id', 3)
+                ->where('leave_policy_id', $policyId)
+                ->where('fiscal_year', (int) substr($date, 0, 4))
+                ->whereNull('deleted_at')
+                ->orderBy('id')
+                ->value('id');
+            if ($balanceId) {
+                DB::table('employee_leave_balances')->where('id', $balanceId)->update([
+                    'used'            => DB::raw("used - $days"),
+                    'current_balance' => DB::raw("current_balance + $days"),
+                    'updated_at'      => $now,
+                ]);
+            }
+            Log::info('Special leave removed on recalculation', ['employee_user_id' => $employeeUserId, 'date' => $date, 'ids' => $spls->pluck('id')->all(), 'days' => $days]);
+        });
+        // the old ERP leave SPL-{id} goes too (after commit; a failure is only logged)
+        app(OldErpSpecialLeaveService::class)->remove($spls->pluck('id')->all());
+    }
+
+    // The SPL leave hr-admin-backend made on approval (head 3, remarks "[Special Leave SPL-...]") loses the same days;
+    // a leave with no day left is soft deleted. Its balance is not touched here: removeSpecialLeave gives it back once.
+    private function removeSpecialLeaveLeaveDays(int $employeeUserId, string $date, Collection $spls, string $now): void
+    {
+        $details = DB::table('leave_application_details as d')
+            ->join('leave_applications as l', 'l.id', '=', 'd.leave_application_id')
+            ->where('d.employee_user_id', $employeeUserId)
+            ->where('d.leave_date', $date)
+            ->where('d.leave_head_id', 3)
+            ->whereIn('d.first_second_half', $spls->pluck('day_part')->map(fn ($part) => (int) $part)->all())
+            ->where('l.remarks', 'like', '[Special Leave %')
+            ->whereNull('d.deleted_at')->whereNull('l.deleted_at')
+            ->get(['d.id', 'd.leave_application_id', 'd.first_second_half']);
+
+        foreach ($details as $detail) {
+            DB::table('leave_application_details')->where('id', $detail->id)->update(['deleted_at' => $now, 'deleted_by' => $this->systemUserId]);
+            $leaveDays = (int) $detail->first_second_half === 8 ? 1 : 0.5;
+            DB::table('leave_applications')->where('id', $detail->leave_application_id)->update([
+                'applied_days' => DB::raw("applied_days - $leaveDays"),
+                'updated_at'   => $now,
+            ]);
+            $left = DB::table('leave_application_details')->where('leave_application_id', $detail->leave_application_id)->whereNull('deleted_at')->exists();
+            if (!$left) {
+                DB::table('leave_applications')->where('id', $detail->leave_application_id)->update([
+                    'deleted_at' => $now,
+                    'deleted_by' => $this->systemUserId,
+                    'remarks'    => DB::raw("CONCAT(remarks, ' [Removed on recalculation: the day is no longer absent]')"),
+                ]);
+            }
+        }
     }
 
     private function makeRowKey(

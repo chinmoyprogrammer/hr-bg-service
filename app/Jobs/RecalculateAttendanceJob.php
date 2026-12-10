@@ -69,6 +69,16 @@ class RecalculateAttendanceJob extends Job implements ShouldQueue
 
             $employeeUserId = $leaveDetails->first()->employee_user_id;
             $leaveDates = $leaveDetails->pluck('leave_date')->toArray();
+            // Every approved leave of the employee on these dates, not only this one: a day can hold two half-day
+            // leaves of different applications (SL 1st half + UPL 2nd half). Seeing only this leave's half made the
+            // other half Absent (3 / 5). This leave's own rows stay in even before it reads approved.
+            $dayLeaveDetails = LeaveApplicationDetail::where('employee_user_id', $employeeUserId)
+                ->whereIn('leave_date', $leaveDates)
+                ->whereHas('leaveApplication', fn ($q) => $q->where('approval_status', 1)->whereNull('deleted_at'))
+                ->get()
+                ->merge($leaveDetails)
+                ->unique('id')
+                ->values();
             $keyedLeaveDetails = $leaveDetails->keyBy('leave_date');
 
             Log::warning('leaveDates', ['leaveDates' => $leaveDates]);
@@ -167,10 +177,17 @@ class RecalculateAttendanceJob extends Job implements ShouldQueue
                         ];
                         $manualRowIdsUsed[$date] = $manualRow->id;
                     } else {
+                        // employee_attendance_temp only holds today's device punches; past days live in
+                        // employee_attendance_punch_histories. Without it a past half-day leave day lost its punches.
                         $row->setRelation('employeeAttendanceTemps', $row->employeeAttendanceTemps()
                             ->whereRaw('DATE(punch_datetime) = ?', [$date])
-                            ->orderBy('punch_datetime')
-                            ->get());
+                            ->get()
+                            ->concat($row->employeeAttendancePunchHistories()
+                                ->whereRaw('DATE(punch_datetime) = ?', [$date])
+                                ->get())
+                            ->unique('punch_datetime')
+                            ->sortBy('punch_datetime')
+                            ->values());
                     }
                 }
 
@@ -184,7 +201,7 @@ class RecalculateAttendanceJob extends Job implements ShouldQueue
                     null,
                     collect(), // holiday duty requisitions: the punch path requires a Collection
                     null,
-                    $keyedLeaveDetails,
+                    $dayLeaveDetails,
                     $manualPunch,
                     null,
                     null

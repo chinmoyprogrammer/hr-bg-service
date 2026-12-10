@@ -182,11 +182,14 @@ class EmployeeOfficialInformation extends Model
         return $this->hasMany(MealLoanAitPfEtcPause::class, 'employee_user_id', 'employee_user_id');
     }
 
-    // has separation application
-    public function hasSeparationApplication()
+    // approved "after checkout" separation not yet applied (user still active); AttendanceProcessingService deactivates on its effective date
+    public function pendingAfterCheckoutSeparation()
     {
-        return $this->hasOne(SeparationApplication::class, 'employee_user_id', 'employee_user_id');
-
+        return $this->hasOne(SeparationApplication::class, 'employee_user_id', 'employee_user_id')
+            ->where('action_type', 'after_checkout')
+            ->where('status', 'Approved')
+            ->where('employee_status_updated', 0)
+            ->orderBy('effective_date');
     }
 
     public function hasRosterAssignment()
@@ -223,7 +226,89 @@ class EmployeeOfficialInformation extends Model
         return $this->hasMany(LateAttendanceConsiderationRequest::class, 'employee_user_id', 'employee_user_id');
     }
 
-    
+    /**
+     * Employees who can get attendance on/after $fromDate: active users, plus inactive users whose
+     * approved separation takes effect on/after it (the effective date is the last working day).
+     * Pair with lastWorkingDays() to stop each inactive employee at that date.
+     */
+    public function scopeEmployedFrom($query, string $fromDate)
+    {
+        return $query->where(function ($q) use ($fromDate) {
+            $q->whereExists(function ($q) {
+                $q->select(DB::raw(1))
+                    ->from('users')
+                    ->whereColumn('users.id', 'employee_official_information.employee_user_id')
+                    ->where('users.status', 1);
+            })->orWhereExists(function ($q) use ($fromDate) {
+                $q->select(DB::raw(1))
+                    ->from('separation_applications')
+                    ->whereColumn('separation_applications.employee_user_id', 'employee_official_information.employee_user_id')
+                    ->where('separation_applications.approval_status', 1)
+                    ->whereNull('separation_applications.deleted_at')
+                    ->where('separation_applications.effective_date', '>=', $fromDate);
+            });
+        });
+    }
+
+    /**
+     * Last working day (approved separation effective date) of each INACTIVE employee among $userIds:
+     * [employee_user_id => 'Y-m-d']. An inactive employee missing here has no separation and gets no attendance.
+     */
+    public static function lastWorkingDays($userIds): array
+    {
+        $inactive = DB::table('users')->whereIn('id', $userIds)->where('status', '<>', 1)->pluck('id');
+
+        $lastDays = DB::table('separation_applications')
+            ->whereIn('employee_user_id', $inactive)
+            ->where('approval_status', 1)
+            ->whereNull('deleted_at')
+            ->groupBy('employee_user_id')
+            ->selectRaw('employee_user_id, MIN(effective_date) AS effective_date')
+            ->pluck('effective_date', 'employee_user_id')
+            ->all();
+
+        return $inactive->mapWithKeys(fn ($id) => [$id => $lastDays[$id] ?? null])->all();
+    }
+
+    public const ORG_FIELDS = ['branch_id', 'department_id', 'section_id', 'sub_section_id'];
+
+    /**
+     * Org history (employee_org_histories, owned by hr-admin-backend) of $userIds up to $toDate:
+     * [employee_user_id => [[effective_from, org], ...]] oldest first. Read with orgOn().
+     */
+    public static function orgHistories($userIds, string $toDate): array
+    {
+        $histories = [];
+        DB::table('employee_org_histories')
+            ->whereIn('employee_user_id', $userIds)
+            ->where('effective_from', '<=', $toDate)
+            ->orderBy('effective_from')->orderBy('id')
+            ->get(array_merge(['employee_user_id', 'effective_from'], self::ORG_FIELDS))
+            ->each(function ($h) use (&$histories) {
+                $histories[$h->employee_user_id][] = [$h->effective_from, array_intersect_key((array) $h, array_flip(self::ORG_FIELDS))];
+            });
+
+        return $histories;
+    }
+
+    /** the org this employee had on $date from orgHistories(), or null when no history row covers it */
+    public static function orgOn(array $histories, int $userId, string $date): ?array
+    {
+        $org = null;
+        foreach ($histories[$userId] ?? [] as [$from, $rowOrg]) {
+            if ($from > $date) break;
+            $org = $rowOrg;
+        }
+        return $org;
+    }
+
+    /** false when an inactive employee is past (or has no) last working day; $lastWorkingDays from lastWorkingDays() */
+    public static function employedOn(int $userId, string $date, array $lastWorkingDays): bool
+    {
+        if (!array_key_exists($userId, $lastWorkingDays)) return true; // active
+        $lastDay = $lastWorkingDays[$userId];
+        return $lastDay !== null && $date <= $lastDay;
+    }
 
 
 }

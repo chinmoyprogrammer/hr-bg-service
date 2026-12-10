@@ -163,6 +163,22 @@ class ConfirmProvisionalLeaveTest extends TestCase
         $this->assertCount(2, $this->balances(1));
     }
 
+    public function test_soft_deleted_balance_does_not_block_new_one(): void
+    {
+        $today = date('Y-m-d');
+        $this->employee(6, self::PROBATIONARY, 180, 180, $today);
+        DB::table('employee_leave_balances')->insert([ // CL row wiped earlier by bulk assignment
+            'employee_user_id' => 6, 'leave_head_id' => 1, 'leave_policy_id' => 1,
+            'current_balance' => -1.5, 'fiscal_year' => date('Y'), 'deleted_at' => date('Y-m-d H:i:s'),
+        ]);
+
+        $this->run_job();
+
+        $live = DB::table('employee_leave_balances')->where('employee_user_id', 6)->whereNull('deleted_at')
+            ->orderBy('leave_head_id')->pluck('current_balance')->map(fn ($v) => (float) $v)->all();
+        $this->assertSame([$this->prorated(7, $today), $this->prorated(14, $today)], $live);
+    }
+
     public function test_other_types_are_confirmed_without_paid_leave(): void
     {
         $this->employee(5, self::CONTRACTUAL, 30, 0, null);
