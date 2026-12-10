@@ -162,11 +162,15 @@ class RecalculateSelectedAttendanceDataJob extends Job implements ShouldQueue
             ->get()
             ->keyBy('employee_user_id');
 
+        $lastWorkingDays = EmployeeOfficialInformation::lastWorkingDays($this->employeeUserIds);
+
         // ── Delete existing attendance records for the submitted emp × date pairs
         $existingRows = EmployeeAttendance::whereIn('employee_user_id', $this->employeeUserIds)
             ->whereIn('date', $this->dates)
             ->whereNull('deleted_at')
-            ->get(['id', 'employee_user_id', 'date', 'in_time', 'out_date', 'out_time', 'source', 'is_manual', 'is_corrected', 'remarks']);
+            ->get(['id', 'employee_user_id', 'date', 'in_time', 'out_date', 'out_time', 'source', 'is_manual', 'is_corrected', 'remarks'])
+            // a resigned employee's dates after the last working day are not rebuilt below, so keep what is there
+            ->filter(fn ($a) => EmployeeOfficialInformation::employedOn($a->employee_user_id, $a->date, $lastWorkingDays));
         $attRecordIds = $existingRows->pluck('id');
 
         // Manual / corrected punches (CSV import, attendance correction) live only on the
@@ -256,7 +260,10 @@ class RecalculateSelectedAttendanceDataJob extends Job implements ShouldQueue
             $otRequisition   = $otRequisitions->get($row->employee_user_id);
 
             // Only process dates that were submitted for this employee
-            $empDates = $this->dates;
+            $empDates = array_filter(
+                $this->dates,
+                fn ($d) => EmployeeOfficialInformation::employedOn($row->employee_user_id, $d, $lastWorkingDays)
+            );
 
             foreach ($empDates as $date) {
                 $shift         = $shiftResolver($row, $date);

@@ -264,8 +264,9 @@ class ProcessTempDataJob extends Job implements ShouldQueue
             ->where(function ($q) use ($endDate) {
                 $q->whereRaw('joining_date IS NOT NULL AND  joining_date <= ?', [$endDate]);
             })
-            // Active users, plus separated ones up to their last working day (checked per date below)
-            ->employedFrom($startBoundary)
+            // Active users, plus resigned ones up to their last working day (checked per date below).
+            // One day earlier: a last night shift's checkout is the next morning's punch (pre-pass).
+            ->employedFrom(date('Y-m-d', strtotime($startBoundary . ' -1 day')))
             //->where('employee_user_id',516)
             ->get();
             $lastWorkingDays = EmployeeOfficialInformation::lastWorkingDays($officialInfos->pluck('employee_user_id'));
@@ -344,7 +345,14 @@ class ProcessTempDataJob extends Job implements ShouldQueue
             DB::beginTransaction();
 
             // ── Delete existing records for the date range ────────────────────────
-            $attRecordIds = EmployeeAttendance::whereIn('date', $dates)->whereRaw('is_corrected = 0 AND is_manual = 0 AND is_ods = 0')->pluck('id');
+            // Not those of inactive employees without a resign date: they are never rebuilt below.
+            $attRecordIds = EmployeeAttendance::whereIn('date', $dates)->whereRaw('is_corrected = 0 AND is_manual = 0 AND is_ods = 0')
+                ->whereNotExists(fn ($q) => $q->select(DB::raw(1))
+                    ->from('users')
+                    ->whereColumn('users.id', 'employee_attendance.employee_user_id')
+                    ->where('users.status', '<>', 1)
+                    ->whereNull('users.resign_date'))
+                ->pluck('id');
 
             if ($attRecordIds->isNotEmpty()) {
                 $totalLeaveAchieved = EmployeeLeaveAchieveLog::whereIn('employee_attendance_id', $attRecordIds)

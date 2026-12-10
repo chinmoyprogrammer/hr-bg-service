@@ -228,46 +228,26 @@ class EmployeeOfficialInformation extends Model
 
     /**
      * Employees who can get attendance on/after $fromDate: active users, plus inactive users whose
-     * approved separation takes effect on/after it (the effective date is the last working day).
+     * users.resign_date (the separation's effective date = last working day) is on/after it.
      * Pair with lastWorkingDays() to stop each inactive employee at that date.
      */
     public function scopeEmployedFrom($query, string $fromDate)
     {
-        return $query->where(function ($q) use ($fromDate) {
-            $q->whereExists(function ($q) {
-                $q->select(DB::raw(1))
-                    ->from('users')
-                    ->whereColumn('users.id', 'employee_official_information.employee_user_id')
-                    ->where('users.status', 1);
-            })->orWhereExists(function ($q) use ($fromDate) {
-                $q->select(DB::raw(1))
-                    ->from('separation_applications')
-                    ->whereColumn('separation_applications.employee_user_id', 'employee_official_information.employee_user_id')
-                    ->where('separation_applications.approval_status', 1)
-                    ->whereNull('separation_applications.deleted_at')
-                    ->where('separation_applications.effective_date', '>=', $fromDate);
-            });
+        return $query->whereExists(function ($q) use ($fromDate) {
+            $q->select(DB::raw(1))
+                ->from('users')
+                ->whereColumn('users.id', 'employee_official_information.employee_user_id')
+                ->where(fn ($q) => $q->where('users.status', 1)->orWhere('users.resign_date', '>=', $fromDate));
         });
     }
 
     /**
-     * Last working day (approved separation effective date) of each INACTIVE employee among $userIds:
-     * [employee_user_id => 'Y-m-d']. An inactive employee missing here has no separation and gets no attendance.
+     * Last working day (users.resign_date) of each INACTIVE employee among $userIds:
+     * [employee_user_id => 'Y-m-d' or null]. null = no resign date: gets no attendance.
      */
     public static function lastWorkingDays($userIds): array
     {
-        $inactive = DB::table('users')->whereIn('id', $userIds)->where('status', '<>', 1)->pluck('id');
-
-        $lastDays = DB::table('separation_applications')
-            ->whereIn('employee_user_id', $inactive)
-            ->where('approval_status', 1)
-            ->whereNull('deleted_at')
-            ->groupBy('employee_user_id')
-            ->selectRaw('employee_user_id, MIN(effective_date) AS effective_date')
-            ->pluck('effective_date', 'employee_user_id')
-            ->all();
-
-        return $inactive->mapWithKeys(fn ($id) => [$id => $lastDays[$id] ?? null])->all();
+        return DB::table('users')->whereIn('id', $userIds)->where('status', '<>', 1)->pluck('resign_date', 'id')->all();
     }
 
     public const ORG_FIELDS = ['branch_id', 'department_id', 'section_id', 'sub_section_id'];
