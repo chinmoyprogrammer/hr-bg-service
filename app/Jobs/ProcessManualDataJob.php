@@ -132,10 +132,10 @@ class ProcessManualDataJob extends Job implements ShouldQueue
         ->where(function ($q) use ($endDate) {
                 $q->whereRaw('joining_date IS NOT NULL AND  joining_date <= ?', [$endDate]);
         })
-        // Active users, plus separated ones up to their last working day (checked per date below)
+        // Active users, plus resigned ones up to their last working day (checked per date below)
         ->employedFrom($startBoundary)
         ->get();
-        $lastWorkingDays = EmployeeOfficialInformation::lastWorkingDays($officialInfos->pluck('employee_user_id'));
+        $lastWorkingDays = EmployeeOfficialInformation::lastWorkingDays($empUserIds);
 
         $shifts = Shift::whereNull('deleted_at')
                 ->whereNull('deleted_by')
@@ -183,6 +183,9 @@ class ProcessManualDataJob extends Job implements ShouldQueue
         // ── Delete existing attendance records for the submitted emp × date pairs
         $attRecordIds = EmployeeAttendance::whereIn('employee_user_id', $empUserIds)
             ->whereIn('date', $dates)
+            ->get(['id', 'employee_user_id', 'date'])
+            // a resigned employee's dates after the last working day are not rebuilt below, so keep what is there
+            ->filter(fn ($a) => EmployeeOfficialInformation::employedOn($a->employee_user_id, $a->date, $lastWorkingDays))
             ->pluck('id');
 
         if ($attRecordIds->isNotEmpty()) {

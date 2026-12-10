@@ -341,6 +341,7 @@ class AttendanceProcessingService
             \App\Models\User::where('id', $row->employee_user_id)->update([
                 'status' => 0,
                 'login_eligibility' => 0,
+                'resign_date' => $separationApplication->effective_date->format('Y-m-d'),
             ]);
             $separationApplication->update(['employee_status_updated' => 1]);
             try {

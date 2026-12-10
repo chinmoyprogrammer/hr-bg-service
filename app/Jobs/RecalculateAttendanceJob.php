@@ -68,7 +68,11 @@ class RecalculateAttendanceJob extends Job implements ShouldQueue
 
 
             $employeeUserId = $leaveDetails->first()->employee_user_id;
-            $leaveDates = $leaveDetails->pluck('leave_date')->toArray();
+            // an inactive employee's dates after the resign date (or all, without one) are left as they are
+            $lastWorkingDays = EmployeeOfficialInformation::lastWorkingDays([$employeeUserId]);
+            $leaveDates = $leaveDetails->pluck('leave_date')
+                ->filter(fn ($d) => EmployeeOfficialInformation::employedOn($employeeUserId, $d, $lastWorkingDays))
+                ->values()->toArray();
             // Every approved leave of the employee on these dates, not only this one: a day can hold two half-day
             // leaves of different applications (SL 1st half + UPL 2nd half). Seeing only this leave's half made the
             // other half Absent (3 / 5). This leave's own rows stay in even before it reads approved.
