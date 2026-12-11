@@ -81,6 +81,15 @@ class ConsumeAuditLog extends Command
         $this->lastMsg = null;
     }
 
+    /** Secrets never reach the audit table: password / token / secret values in JSON or form bodies. */
+    public static function redact(?string $body): ?string
+    {
+        if ($body === null || $body === '') return $body;
+        $keys = '(?:[A-Za-z_]*(?:password|passwd|secret|token)[A-Za-z_]*|otp|pin)';
+        $body = preg_replace('/("' . $keys . '\\\\?"\\s*:\\s*)("(?:[^"\\\\]|\\\\.)*"|[^,}\\s]+)/i', '$1"***"', $body);
+        return preg_replace('/((?:^|&)' . $keys . '=)[^&]*/i', '$1***', $body);
+    }
+
     public static function toRow(string $body): ?array
     {
         $e = json_decode($body, true);
@@ -105,7 +114,7 @@ class ConsumeAuditLog extends Command
             'user_name' => $nn($e['user_name'] ?? null, 191),
             'content_type' => $nn($e['content_type'] ?? null, 191),
             'request_length' => isset($e['request_length']) ? (int) $e['request_length'] : null,
-            'request_body' => $nn($e['request_body'] ?? null),
+            'request_body' => $nn(self::redact($e['request_body'] ?? null)),
             'response_body' => $nn($e['response_body'] ?? null),
             // ACL decision from auth ("allow:granted:code" / "deny:missing_grant:code") and the row scope it gave
             'acl_decision' => $nn($e['acl'] ?? null, 191),
