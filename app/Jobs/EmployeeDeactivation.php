@@ -85,6 +85,7 @@ class EmployeeDeactivation extends Job implements ShouldQueue
                 $emp_code = '';
                 if ($employeeUser) {
                     $employeeUser->status = 0;
+                    $employeeUser->resign_date = $application->effective_date->format('Y-m-d');
                     $employeeUser->save();
                     $emp_code = $employeeUser->username;
                     Log::info("EmployeeDeactivation: User status updated to 0 for employee_id: {$application->employee_user_id}");
