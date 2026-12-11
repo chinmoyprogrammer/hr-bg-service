@@ -4,13 +4,10 @@ namespace App\Jobs;
 
 use App\Jobs\InsertWeekendHolidaysJob;
 use App\Jobs\ProcessRealSalaryJob;
-use App\Jobs\ProcessTempDataJob;
 use App\Jobs\ProcessTempSalaryJob;
-use App\Jobs\RecalculateAttendanceJob;
 use App\Jobs\ConfirmProvisionalEmployeesJob;
 use App\Jobs\SyncRosterAssignmentsJob;
 use App\Jobs\FiscalYearClosingJob;
-use App\Jobs\ProcessSandwichedHolidaysJob;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Queue\InteractsWithQueue;
@@ -84,10 +81,6 @@ class RabbitMQJob extends Job implements ShouldQueue
                     (new ProcessTempSalaryJob(is_array($this->data) ? $this->data : ['payload' => $this->data]))->handle();
                     return;
                 }
-                if ($targetQueue === 'processTempData_queue') {
-                    (new ProcessTempDataJob(is_array($this->data) ? $this->data : ['payload' => $this->data]))->handle();
-                    return;
-                } 
                 if ($targetQueue === 'insertWeekendHolidays_queue') {
                     (new InsertWeekendHolidaysJob(is_array($this->data) ? $this->data : ['payload' => $this->data]))->handle();
                     return;
@@ -96,24 +89,12 @@ class RabbitMQJob extends Job implements ShouldQueue
                     (new ProcessRealSalaryJob(is_array($this->data) ? $this->data : ['payload' => $this->data]))->handle();
                     return;
                 }
-                if ($targetQueue === 'recalculateAttendance_queue') {
-                    (new RecalculateAttendanceJob(is_array($this->data) ? $this->data : ['payload' => $this->data]))->handle();
-                    return;
-                }
                 if ($targetQueue === 'createDeviceUserByEmpCode_queue') {
                     (new CreateDeviceUserByEmpCode(is_array($this->data) ? $this->data : ['payload' => $this->data]))->handle();
                     return;
                 }
                 if ($targetQueue === 'confirmProvisionalEmployees_queue') {
                     (new ConfirmProvisionalEmployeesJob(is_array($this->data) ? $this->data : ['payload' => $this->data]))->handle();
-                    return;
-                }
-                if ($targetQueue === 'processManualData_queue') {
-                    (new ProcessManualDataJob(is_array($this->data) ? $this->data : ['payload' => $this->data]))->handle();
-                                       return;
-                }
-                if ($targetQueue === 'recalculateSelectedAttendanceData_queue') {
-                    (new RecalculateSelectedAttendanceDataJob(is_array($this->data) ? $this->data : ['payload' => $this->data]))->handle();
                     return;
                 }
                 if ($targetQueue === 'syncRosterAssignments_queue') {
@@ -126,10 +107,6 @@ class RabbitMQJob extends Job implements ShouldQueue
                 }
                 if ($targetQueue === 'cacheRegenerate_queue') {
                     (new CacheRegenerateJob(is_array($this->data) ? $this->data : ['payload' => $this->data]))->handle();
-                    return;
-                }
-                if ($targetQueue === 'processSandwichedHolidays_queue') {
-                    (new ProcessSandwichedHolidaysJob(is_array($this->data) ? $this->data : ['payload' => $this->data]))->handle();
                     return;
                 }
                 if ($targetQueue === 'activatePfPolicy_queue') {
