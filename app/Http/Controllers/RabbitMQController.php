@@ -45,6 +45,13 @@ class RabbitMQController extends Controller
             dispatch((new ConfirmProvisionalEmployeesJob(is_array($payload) ? $payload : ['payload' => $payload]))
                 ->onQueue($queueName)
                 ->onConnection('rabbitmq'));
+        } elseif ($queueName === 'processSandwichedHolidays_queue') {
+            dispatch((new ProcessSandwichedHolidaysJob(is_array($payload) ? $payload : ['payload' => $payload]))
+                ->onQueue($queueName)
+                ->onConnection('rabbitmq'));
+        } elseif (str_starts_with($queueName, 'oldErp')) {
+            // old ERP sync jobs are routed by RabbitMQJob on its queue name, like hr-admin-backend old_erp_sync_push()
+            app('queue')->connection('rabbitmq')->push(new \App\Jobs\RabbitMQJob(is_array($payload) ? $payload : [], $queueName), '', $queueName);
         } elseif ($queueName === 'employeeTransferApply_queue') {
             dispatch((new EmployeeTransferApplyJob(is_array($payload) ? $payload : []))
                 ->onQueue($queueName)

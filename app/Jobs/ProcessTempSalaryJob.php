@@ -818,6 +818,10 @@ class ProcessTempSalaryJob extends Job implements ShouldQueue
                     if (in_array($prKey, $pausedPrKeys, true)) {
                         continue;
                     }
+                    // the judgement may start the deduction in a later month (null = straight away)
+                    if ($item->deduction_start && substr($item->deduction_start, 0, 7) > sprintf('%04d-%02d', $generateYear, $generateMonth)) {
+                        continue;
+                    }
                     $deduct = self::wholeTaka(min((float) $item->installment_amount, (float) $item->balance));
                     if ($deduct <= 0) {
                         continue;
