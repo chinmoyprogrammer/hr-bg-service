@@ -16,7 +16,6 @@
 /storage/logs/*
 
 # Composer & npm/yarn
-composer.lock
 yarn.lock
 package-lock.json
 
