@@ -226,7 +226,69 @@ class EmployeeOfficialInformation extends Model
         return $this->hasMany(LateAttendanceConsiderationRequest::class, 'employee_user_id', 'employee_user_id');
     }
 
-    
+    /**
+     * Employees who can get attendance on/after $fromDate: active users, plus inactive users whose
+     * users.resign_date (the separation's effective date = last working day) is on/after it.
+     * Pair with lastWorkingDays() to stop each inactive employee at that date.
+     */
+    public function scopeEmployedFrom($query, string $fromDate)
+    {
+        return $query->whereExists(function ($q) use ($fromDate) {
+            $q->select(DB::raw(1))
+                ->from('users')
+                ->whereColumn('users.id', 'employee_official_information.employee_user_id')
+                ->where(fn ($q) => $q->where('users.status', 1)->orWhere('users.resign_date', '>=', $fromDate));
+        });
+    }
+
+    /**
+     * Last working day (users.resign_date) of each INACTIVE employee among $userIds:
+     * [employee_user_id => 'Y-m-d' or null]. null = no resign date: gets no attendance.
+     */
+    public static function lastWorkingDays($userIds): array
+    {
+        return DB::table('users')->whereIn('id', $userIds)->where('status', '<>', 1)->pluck('resign_date', 'id')->all();
+    }
+
+    public const ORG_FIELDS = ['branch_id', 'department_id', 'section_id', 'sub_section_id'];
+
+    /**
+     * Org history (employee_org_histories, owned by hr-admin-backend) of $userIds up to $toDate:
+     * [employee_user_id => [[effective_from, org], ...]] oldest first. Read with orgOn().
+     */
+    public static function orgHistories($userIds, string $toDate): array
+    {
+        $histories = [];
+        DB::table('employee_org_histories')
+            ->whereIn('employee_user_id', $userIds)
+            ->where('effective_from', '<=', $toDate)
+            ->orderBy('effective_from')->orderBy('id')
+            ->get(array_merge(['employee_user_id', 'effective_from'], self::ORG_FIELDS))
+            ->each(function ($h) use (&$histories) {
+                $histories[$h->employee_user_id][] = [$h->effective_from, array_intersect_key((array) $h, array_flip(self::ORG_FIELDS))];
+            });
+
+        return $histories;
+    }
+
+    /** the org this employee had on $date from orgHistories(), or null when no history row covers it */
+    public static function orgOn(array $histories, int $userId, string $date): ?array
+    {
+        $org = null;
+        foreach ($histories[$userId] ?? [] as [$from, $rowOrg]) {
+            if ($from > $date) break;
+            $org = $rowOrg;
+        }
+        return $org;
+    }
+
+    /** false when an inactive employee is past (or has no) last working day; $lastWorkingDays from lastWorkingDays() */
+    public static function employedOn(int $userId, string $date, array $lastWorkingDays): bool
+    {
+        if (!array_key_exists($userId, $lastWorkingDays)) return true; // active
+        $lastDay = $lastWorkingDays[$userId];
+        return $lastDay !== null && $date <= $lastDay;
+    }
 
 
 }

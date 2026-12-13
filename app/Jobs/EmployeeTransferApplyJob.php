@@ -71,6 +71,20 @@ class EmployeeTransferApplyJob extends Job implements ShouldQueue
                         throw new \RuntimeException('Official information not found for employee ' . $transfer->employee_user_id);
                     }
 
+                    // org history (table owned by hr-admin-backend): the employee sits here from the effective date
+                    DB::table('employee_org_histories')->insert([
+                        'employee_user_id' => $transfer->employee_user_id,
+                        'branch_id'        => $transfer->to_branch_id ?: null,
+                        'department_id'    => $transfer->to_department_id ?: null,
+                        'section_id'       => $transfer->to_section_id ?: null,
+                        'sub_section_id'   => $transfer->to_sub_section_id ?: null,
+                        'effective_from'   => date('Y-m-d', strtotime($transfer->effective_date)),
+                        'source'           => 'transfer',
+                        'source_id'        => $transfer->id,
+                        'created_user_id'  => $transfer->updated_user_id,
+                        'created_at'       => $now,
+                    ]);
+
                     return true;
                 });
             } catch (\Throwable $e) {

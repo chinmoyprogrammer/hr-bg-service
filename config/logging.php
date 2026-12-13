@@ -65,6 +65,14 @@ return [
             'days' => 90,
         ],
 
+        // OldErpSalaryJournalSyncJob: storage/logs/old-erp-salary-journal-sync-YYYY-MM-DD.log
+        'old_erp_salary_journal_sync' => [
+            'driver' => 'daily',
+            'path' => storage_path('logs/old-erp-salary-journal-sync.log'),
+            'level' => 'debug',
+            'days' => 90,
+        ],
+
         'stderr' => [
             'driver' => 'monolog',
             'handler' => Monolog\Handler\StreamHandler::class,
