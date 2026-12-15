@@ -156,8 +156,10 @@ class ConfirmProvisionalEmployeesJob extends Job implements ShouldQueue
             
             // for new Employee, calculate employee leave days comparing to their joining date , according to HR policy
             // prorated from the day probation ends: joining_date + provisioner_days
-            $leaveDays = $this->calculateAllowedLeaveDays($leavePolicyDetail->days,Carbon::parse($employeeOfficialInfo->joining_date)->addDays((int) $employeeOfficialInfo->provisioner_days)
-            );
+            // Maternity Leave (head 4) is taken in one go per birth: always the full days, never prorated (as hr-admin policyLeaveDays())
+            $leaveDays = (int) $leavePolicyDetail->leave_head_id === 4
+                ? (float) $leavePolicyDetail->days
+                : $this->calculateAllowedLeaveDays($leavePolicyDetail->days, Carbon::parse($employeeOfficialInfo->joining_date)->addDays((int) $employeeOfficialInfo->provisioner_days));
 
             $encashment_basis_rate = $leavePolicyDetail->encashment_basis_rate ==0 ? 1 : $leavePolicyDetail->encashment_basis_rate/100;
             if($leavePolicyDetail->encashment_basis =='basic' )
