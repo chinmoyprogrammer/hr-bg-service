@@ -606,13 +606,10 @@ class ProcessTempSalaryJob extends Job implements ShouldQueue
                 $pfBirthDate    = $user->date_of_birth;
                 $pfUnderAge     = !$pfDeductionAge || !$pfBirthDate || (int) substr($pfBirthDate, 0, 4) <= 0
                     || date('Y-m', strtotime($pfBirthDate . " +{$pfDeductionAge} years")) >= date('Y-m', strtotime($pfMonthStart));
-                // no PF when gross salary is below the policy's pf_min_gross_salary (0 = no limit); exactly the minimum pays
-                $pfAboveMinGross = (float) $user->hasOfficialInformation->gross_salary
-                    >= (float) ($user->hasOfficialInformation->employeePfPolicy?->pf_min_gross_salary ?? 0);
                 Log::info('user->hasOfficialInformation->employeePfPolicy', [$user->hasOfficialInformation->employeePfPolicy,$user->hasOfficialInformation->pf_eligibility_status]);
                 if ($user->hasOfficialInformation->pf_eligibility_status == 1 && $user->hasOfficialInformation->employeePfPolicy != null
                     && $daysEmployed >= (int) ($user->hasOfficialInformation->employeePfPolicy->pf_min_working_days ?? 15)
-                    && $pfUnderAge && $pfAboveMinGross) {
+                    && $pfUnderAge) {
                     Log::info("Yesss");
                     $employeePfPolicyMaxDeduction = $user->hasOfficialInformation->employeePfPolicy?->max_deduction_amount ?? 3000; // cap when the policy has none
                     // $employeePfPercentage = SalaryHead::where('id', 12)->first()->percentage;
