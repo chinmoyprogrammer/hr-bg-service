@@ -27,6 +27,7 @@ class LeavePolicyDetail extends Model
         'document_req_greater_than_x_days_of_leave',
         'eligible_after_days',
         'allow_negative_balance',
+        'no_balance_limit',
         'created_user_id',
         'updated_user_id',
         'created_at',
