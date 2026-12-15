@@ -569,9 +569,11 @@ class CacheRegenerateJob extends Job implements ShouldQueue
         ->leftJoin('users', function ($join) {
             $join->on('employee_basic_information.employee_user_id', '=', 'users.id')
                  ->whereNull('users.deleted_at')
-                 ->where('users.status',1)
                  ;
         })
+        // active employees only: in the join condition above an inactive (separated) one stayed in the list with empty user fields
+        ->whereNotNull('users.id')
+        ->where('users.status', 1)
         ->whereNull('users.deleted_at')
         ->leftJoin('employee_official_information','employee_official_information.employee_user_id','users.id')
         //->leftJoin('employee_basic_information','employee_basic_information.employee_user_id','users.id')
