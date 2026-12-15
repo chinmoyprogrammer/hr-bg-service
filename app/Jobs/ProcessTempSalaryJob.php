@@ -600,11 +600,21 @@ class ProcessTempSalaryJob extends Job implements ShouldQueue
                 $daysEmployed = ($pfJoining && $pfJoining > $pfMonthStart)
                     ? (int) date('t', strtotime($pfMonthStart)) - (int) date('j', strtotime($pfJoining)) + 1
                     : (int) date('t', strtotime($pfMonthStart));
+                // no PF from the month after the employee turns the policy's deduction_age (users.date_of_birth;
+                // the birthday month still pays). Blank/0 age or no birth date = no age limit.
+                $pfDeductionAge = (int) ($user->hasOfficialInformation->employeePfPolicy?->deduction_age ?? 0);
+                $pfBirthDate    = $user->date_of_birth;
+                $pfUnderAge     = !$pfDeductionAge || !$pfBirthDate || (int) substr($pfBirthDate, 0, 4) <= 0
+                    || date('Y-m', strtotime($pfBirthDate . " +{$pfDeductionAge} years")) >= date('Y-m', strtotime($pfMonthStart));
+                // no PF when gross salary is below the policy's pf_min_gross_salary (0 = no limit); exactly the minimum pays
+                $pfAboveMinGross = (float) $user->hasOfficialInformation->gross_salary
+                    >= (float) ($user->hasOfficialInformation->employeePfPolicy?->pf_min_gross_salary ?? 0);
                 Log::info('user->hasOfficialInformation->employeePfPolicy', [$user->hasOfficialInformation->employeePfPolicy,$user->hasOfficialInformation->pf_eligibility_status]);
                 if ($user->hasOfficialInformation->pf_eligibility_status == 1 && $user->hasOfficialInformation->employeePfPolicy != null
-                    && $daysEmployed >= (int) ($user->hasOfficialInformation->employeePfPolicy->pf_min_working_days ?? 15)) {
+                    && $daysEmployed >= (int) ($user->hasOfficialInformation->employeePfPolicy->pf_min_working_days ?? 15)
+                    && $pfUnderAge && $pfAboveMinGross) {
                     Log::info("Yesss");
-                    $employeePfPolicyMaxDeduction = $user->hasOfficialInformation->employeePfPolicy?->max_deduction_amount ?? 1500; // 1500
+                    $employeePfPolicyMaxDeduction = $user->hasOfficialInformation->employeePfPolicy?->max_deduction_amount ?? 3000; // cap when the policy has none
                     // $employeePfPercentage = SalaryHead::where('id', 12)->first()->percentage;
                     // $employeePfAmount = $user->hasOfficialInformation->gross_salary * ($employeePfPercentage / 100);
                     $employeePfAmount = $user->hasOfficialInformation->hasSalaryStructure?->where('salary_head_id', 12)->first()?->amount ?? 0;
