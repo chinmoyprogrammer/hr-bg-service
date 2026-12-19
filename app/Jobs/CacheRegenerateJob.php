@@ -624,6 +624,11 @@ class CacheRegenerateJob extends Job implements ShouldQueue
                  ;
         })
         ->leftJoin('shifts','shifts.id','employee_official_information.shift_id')
+        // a plain list (employee dropdowns): newest joining first, no joining date last
+        // (same order as hr-admin-backend's CacheController / DepartmentOrder::orderByJoining 'desc')
+        ->orderByRaw('employee_official_information.joining_date IS NULL')
+        ->orderByRaw('DATE(employee_official_information.joining_date) desc')
+        ->orderBy('employee_official_information.employee_user_id', 'desc')
         ->get();
 
         $employees->each(function ($employee) {
