@@ -21,6 +21,7 @@ use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Log;
 
 
@@ -116,6 +117,16 @@ class ProcessTempSalaryJob extends Job implements ShouldQueue
             ->orderBy('year')->orderBy('month')
             ->get(['id', 'employee_user_id', 'amount'])
             ->groupBy('employee_user_id');
+
+        // increment arrears HR chose to pay once in this salary (hr-admin IncrementService): a one-time earning,
+        // not prorated, with no PF / AIT on it (both are fixed amounts here)
+        $arrearHeadId = DB::table('salary_heads')->where('head_name', 'Increment Arrear')->whereNull('deleted_at')->value('id');
+        $arrearsByUser = $arrearHeadId && Schema::hasColumn('increment_promotion_history', 'arrear_salary_month')
+            ? DB::table('increment_promotion_history')->where('arrear_pay', 1)->where('arrear_months', '>', 0)->whereNotNull('applied_at')->whereNull('deleted_at')
+                ->where('arrear_salary_month', sprintf('%04d-%02d-01', $generateYear, $generateMonth))
+                ->when(count($payload['employeeIds'] ?? []) > 0, fn ($q) => $q->whereIn('employee_user_id', $payload['employeeIds']))
+                ->get(['employee_user_id', 'increment_amount', 'arrear_months'])->groupBy('employee_user_id')
+            : collect();
 
         // PR damages paused for this month -- only pauses linked to one PR count
         $pausedPrKeys = DB::table('meal_loan_ait_pf_etc_pauses')
@@ -739,6 +750,20 @@ class ProcessTempSalaryJob extends Job implements ShouldQueue
                     ];
                 }
                 $total_earning += $earningTotal;
+                foreach ($arrearsByUser[$user->id] ?? [] as $arrear) {
+                    $amount = round((float) $arrear->increment_amount * (int) $arrear->arrear_months);
+                    $total_earning += $amount;
+                    $PayrollSalarySheetHeadsTemp[] = [
+                        'salary_sheet_temp_id' => null,
+                        'employee_id_for_mapping' => $user->id,
+                        'employee_user_id' => $user->id,
+                        'head_id' => $arrearHeadId,
+                        'value' => $amount,
+                        'is_earning' => 1,
+                        'created_user_id' => getUserId(),
+                        'created_at' => date('Y-m-d H:i:s'),
+                    ];
+                }
 
                 //.... negative salary of earlier months (final sheet net < 0), taken in full
                 // before loans/PR; the row is closed at this month's final generate
