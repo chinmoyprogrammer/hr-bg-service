@@ -39,7 +39,8 @@ class EmployeeDeactivation extends Job implements ShouldQueue
     {
         try {
             // Get today's date
-            $deactivateDate = $this->payload['date'] ?? null;
+            // missing date would make `effective_date <= null` match nothing
+            $deactivateDate = $this->payload['date'] ?? Carbon::today()->toDateString();
 
             // old ERP first: a ZKBio failure below must not hold it
             $this->approveInOldErp($deactivateDate);
@@ -54,6 +55,22 @@ class EmployeeDeactivation extends Job implements ShouldQueue
                 Log::info('EmployeeDeactivation: No approved separation applications found for today.');
                 return;
             }
+
+            // 2. Deactivate in ERP first: a ZKBio failure below must not keep separated employees active.
+            // employee_status_updated stays 0 until ZKBio succeeds, so the device part retries next run.
+            foreach ($applications as $application) {
+                $updated = User::where('id', $application->employee_user_id)->update([
+                    'status' => 0,
+                    'login_eligibility' => 0,
+                    'resign_date' => $application->effective_date->format('Y-m-d'),
+                ]);
+                if ($updated) {
+                    Log::info("EmployeeDeactivation: User status updated to 0 for employee_id: {$application->employee_user_id}");
+                } else {
+                    Log::warning("EmployeeDeactivation: User not found for employee_id: {$application->employee_user_id}");
+                }
+            }
+            regenerateEmployeeCache();
 
             // Authenticate with ZKBio to get JWT token
             $device_user_name = env('DEVICE_USER_NAME');
@@ -80,18 +97,7 @@ class EmployeeDeactivation extends Job implements ShouldQueue
             }
 
             foreach ($applications as $application) {
-                // 2. Update user with status 0
-                $employeeUser = User::find($application->employee_user_id);
-                $emp_code = '';
-                if ($employeeUser) {
-                    $employeeUser->status = 0;
-                    $employeeUser->resign_date = $application->effective_date->format('Y-m-d');
-                    $employeeUser->save();
-                    $emp_code = $employeeUser->username;
-                    Log::info("EmployeeDeactivation: User status updated to 0 for employee_id: {$application->employee_user_id}");
-                } else {
-                    Log::warning("EmployeeDeactivation: User not found for employee_id: {$application->employee_user_id}");
-                }
+                $emp_code = (string) (User::find($application->employee_user_id)?->username ?? '');
 
                 if ($emp_code === '') {
                     Log::warning('EmployeeDeactivation: emp_code missing for application user; cannot resolve device employee_id.', [
