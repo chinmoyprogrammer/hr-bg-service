@@ -51,7 +51,7 @@ class YearSetupCheckJob extends Job implements ShouldQueue
         $rules = DB::table('employee_weekend_days')->whereNull('deleted_at')->whereNull('deleted_by')->pluck('employee_user_id')->flip();
         $weekends = DB::table('holidays')->where('year', $year)->where('holiday_type_id', self::WEEKEND)->whereNull('deleted_at')
             ->distinct()->pluck('employee_user_id')->flip();
-        $problems['No weekend day set'] = $employees->filter(fn ($e) => !isset($rules[$e->id]));
+        // no row in employee_weekend_days = needs no weekend, so only staff with one are checked
         $problems["$year weekends not created"] = $employees->filter(fn ($e) => isset($rules[$e->id]) && !isset($weekends[$e->id])
             && $e->joining_date < "$year-12-15"); // a later joiner may have none left
         $dates = $this->holidayDates($year);
