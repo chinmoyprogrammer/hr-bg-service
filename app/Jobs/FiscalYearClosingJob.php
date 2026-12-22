@@ -33,6 +33,7 @@ class FiscalYearClosingJob extends Job implements ShouldQueue
 
         $employees = EmployeeOfficialInformation::with(['hasLeavePolicy','hasLeavePolicy.hasDetail'])
             ->whereNotNull('leave_policy_id')
+            ->when($this->payload['employee_user_ids'] ?? null, fn ($q, $ids) => $q->whereIn('employee_user_id', $ids)) // YearSetupCheckJob: missed ones only
             ->whereNull('deleted_at')
             ->get();
             
