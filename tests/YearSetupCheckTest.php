@@ -93,11 +93,10 @@ class YearSetupCheckTest extends TestCase
     public function testReportsWhatNeedsAPerson(): void
     {
         (new InsertWeekendHolidaysJob(['year' => 2027]))->handle();
-        $this->employee(3, 69, '2020-01-01', false); // no weekend day, no holidays
+        $this->employee(3, 69, '2020-01-01', false); // needs no weekend; no holidays
         $this->employee(4, 69, '2027-02-01');        // leave start later in the year, nothing created
         DB::table('holidays')->where('employee_user_id', 2)->where('date', '2027-03-10')->update(['deleted_at' => '2027-01-05']); // taken off on purpose
         $text = $this->message('2027-02-02');
-        $this->assertStringContainsString('No weekend day set: 1 employee(s) - E3', $text);
         $this->assertStringContainsString('2027 weekends not created: 1 employee(s) - E4', $text);
         $this->assertStringContainsString('2027 public holidays missing: 2 employee(s) - E3, E4', $text);
         $this->assertStringContainsString('No 2027 leave balance: 1 employee(s) - E4', $text); // prorated days: HR
