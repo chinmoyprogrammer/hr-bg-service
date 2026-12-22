@@ -51,13 +51,11 @@ class OldErpResync extends Command
             ->get()
             ->unique(fn ($r) => $r->employee_user_id . '|' . $r->date);
 
-        // salary setup: increments whose effective month came in the window (future ones wait for their day)
+        // salary setup: increments written into the salary in the window
         $increments = DB::table('increment_promotion_history as h')
             ->join('increment_promotion_records as r', 'r.id', '=', 'h.record_id')
             ->where('r.status', 'approved')->whereNull('r.deleted_at')
-            ->where('h.effective_month', '<=', date('Y-m-d'))
-            // effective lately, or approved lately with an earlier effective month (sent at approval; caught here if lost)
-            ->where(fn ($q) => $q->where('h.effective_month', '>=', substr($since, 0, 10))->orWhere('h.created_at', '>=', $since))
+            ->whereNull('h.deleted_at')->where('h.applied_at', '>=', $since)
             ->orderBy('h.id')
             ->get(['h.id', 'h.employee_user_id'])
             ->unique('employee_user_id');   // the job sends the current gross, once per employee is enough

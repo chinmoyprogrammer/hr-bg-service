@@ -45,13 +45,13 @@ class OldErpSalarySetupSyncJob extends Job
             $inc = DB::table('increment_promotion_history as h')
                 ->join('increment_promotion_records as r', 'r.id', '=', 'h.record_id')
                 ->where('h.id', $historyId)
-                ->first(['h.effective_month', 'h.approved_by_user_id', 'r.status', 'r.deleted_at']);
+                ->first(['h.applied_at', 'h.approved_by_user_id', 'r.status', 'r.deleted_at']);
             if (!$inc || $inc->status !== 'approved' || $inc->deleted_at) {
                 $this->log('info', "skipped: increment history {$historyId} is no longer approved");
                 return;
             }
-            if ($inc->effective_month > date('Y-m-d')) {
-                $this->log('info', "skipped: increment effective {$inc->effective_month}, not yet");
+            if (!$inc->applied_at) {   // hr-admin sets it when the gross is changed, whatever the effective month
+                $this->log('info', "skipped: increment history {$historyId} is not in the salary yet");
                 return;
             }
             $actor = $actor ?: (int) $inc->approved_by_user_id;

@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live ERP menu tree</title>
+<meta name="claude:search" content="A collapsible tree of every menu and sub-menu in the ERP web app sidebar, with each page's route path. Search by name or path, expand or collapse groups, and copy the tree as indented text. Looks like a file-explorer outline on an aluminium-grey ground with orange highlights; also known as a sitemap or navigation map.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;700&family=Geist+Mono&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#e9eaec,#141517);--card:light-dark(#fff,#1d1f22);--ink:light-dark(#111,#eceef1);--mute:light-dark(#5d6168,#9aa0a8);--line:light-dark(#d3d5d9,#2c2f34);--acc:#ff4f00}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Geist,system-ui,sans-serif;overflow-x:clip}
+header,main{max-width:1240px;margin:auto;padding:28px clamp(16px,4vw,40px) 0}
+h1{font-weight:500;font-size:clamp(32px,5vw,48px);line-height:1.05;margin:0 0 8px}
+header p{margin:0;color:var(--mute);max-width:70ch}
+code{font:13px "Geist Mono",ui-monospace,monospace;color:var(--mute);overflow-wrap:anywhere}
+.stats{display:flex;flex-wrap:wrap;gap:12px 40px;margin:24px 0 0;padding:16px 0;border-block:1px solid var(--line)}
+.stats b{display:block;font-size:36px;font-weight:500;line-height:1}
+.stats span{color:var(--mute);font-size:14px}
+.bar{position:sticky;top:0;z-index:2;background:var(--bg);display:flex;flex-wrap:wrap;gap:8px;padding:16px 0}
+input,button{font:inherit;font-size:16px;min-height:44px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);padding:0 14px}
+input{flex:1 1 240px}
+button{cursor:pointer}
+button:hover{border-color:var(--ink)}
+:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+#tree{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 16px 16px;margin-bottom:40px}
+ul{list-style:none;margin:0;padding-inline-start:22px;border-inline-start:1px solid var(--line)}
+#tree>ul{border:0;padding:0}
+li{margin:2px 0}
+summary{cursor:pointer;padding:6px 0;font-weight:500}
+summary::marker{color:var(--acc)}
+#tree>ul>li>details>summary{font-size:19px}
+.n{display:inline-block;margin-inline-start:8px;padding:0 8px;border-radius:99px;background:var(--bg);color:var(--mute);font-size:13px;font-weight:400}
+.leaf{display:flex;flex-wrap:wrap;gap:0 12px;align-items:baseline;padding:4px 0}
+.leaf::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--mute);flex:none;align-self:center}
+.tag{font-size:12px;color:var(--acc);border:1px solid var(--acc);border-radius:4px;padding:0 6px}
+mark{background:var(--acc);color:#fff;border-radius:2px}
+.gone{display:none}
+#empty{color:var(--mute);padding:8px 0}
+footer{color:var(--mute);font-size:14px;padding-bottom:40px}
+</style>
+</head>
+<body>
+<header>
+<h1>Live ERP menu tree</h1>
+<p>Every sidebar menu and sub-menu in the web app, with its route. Source: <code>react-front-end-1/src/layouts/menu.js</code>, the menu the sidebar shows until the role-based access tree (<code>GET /api/me/access</code>) loads; that tree can hide items per user.</p>
+<div class="stats" id="stats"></div>
+</header>
+<main>
+<div class="bar">
+<input id="q" type="search" placeholder="Search menu name or path" aria-label="Search menus">
+<button id="open">Expand all</button>
+<button id="shut">Collapse all</button>
+<button id="copy">Copy as text</button>
+</div>
+<div id="tree"></div>
+<footer>Items tagged <span class="tag">hidden</span> are routed pages that never show in the sidebar (detail pages opened from a parent).</footer>
+</main>
+<script>
+{
+const DATA=[{"l":"Dashboard","p":"/","h":false},{"l":"Administrative Configuration","p":"/hr","h":false,"c":[{"l":"Unit","p":"/hr/unit","h":false},{"l":"Religion","p":"/hr/religion","h":false},{"l":"Gender","p":"/hr/gender","h":false},{"l":"Blood Group","p":"/hr/blood-group","h":false},{"l":"Country","p":"/hr/country","h":false},{"l":"Location","p":"/hr/location","h":false},{"l":"Organization Structure","p":"/hr/organization-setup","h":false},{"l":"Education Management","p":"/hr/education","h":false},{"l":"Payment Management","p":"/hr/payment-management","h":false,"c":[{"l":"MFS","p":"/hr/mfs","h":false},{"l":"Payment Mode","p":"/hr/payment-mode","h":false},{"l":"Bank Name","p":"/hr/bank-name","h":false},{"l":"Bank Branch","p":"/hr/bank-branch","h":false}]},{"l":"Expense Management","p":"/hr/expense-management","h":false,"c":[{"l":"Expense Head","p":"/hr/expense-head","h":false},{"l":"Expense Category","p":"/hr/expense-category","h":false},{"l":"Expense","p":"/hr/expense","h":false}]}]},{"l":"CRM","p":"/crm","h":false,"c":[{"l":"Dashboard","p":"/crm/dashboard","h":false},{"l":"Other Reports","p":"/crm/other-reports","h":false,"c":[{"l":"DSA (Daily Sales Report)","p":"/crm/other-reports/dsa","h":false},{"l":"DDR (Detail Due Report)","p":"/crm/other-reports/ddr","h":false},{"l":"HT (History Tracker)","p":"/crm/other-reports/ht","h":false}]}]},{"l":"HR & Payroll","p":"/hr","h":false,"c":[{"l":"Employee Management","p":"/hr/employee","h":false},{"l":"Employee Transfers","p":"/hr/employee-transfers","h":false},{"l":"Separation","p":"/hr/separation","h":false},{"l":"Separation Type","p":"/hr/separation-type","h":false},{"l":"Increment & Promotion","p":"/hr/increment-promotion","h":false},{"l":"Medical Record","p":"/hr/medical-record","h":false},{"l":"Grievance & Discipline","p":"/hr/grievance-discipline","h":false},{"l":"My PR Cases","p":"/hr/my-pr-cases","h":false},{"l":"Attendance Management","p":"/hr/attendance","h":false,"c":[{"l":"Manual Attendance","p":"/hr/manual-attendance","h":false},{"l":"Attendance Correction","p":"/hr/attendance/attendance-correction","h":false},{"l":"My Attendance Correction","p":"/hr/attendance/attendance-correction-self","h":false},{"l":"Late Consideration","p":"/hr/attendance/late-consideration","h":false},{"l":"My Late Consideration","p":"/hr/attendance/my-late-consideration","h":false},{"l":"Early Out","p":"/hr/attendance/early-out","h":false},{"l":"My Early Out","p":"/hr/attendance/early-out-user","h":false},{"l":"Shift","p":"/hr/shift","h":false},{"l":"Roster","p":"/hr/roster","h":false},{"l":"My Roster","p":"/hr/my-roster","h":false},{"l":"Visit / ODS Request","p":"/hr/visit-request","h":false},{"l":"Special Leave","p":"/hr/attendance/special-leave","h":false},{"l":"Meal Manage","p":"/hr/meal-manage","h":false},{"l":"Daily Attendance Report","p":"/hr/attendance/daily-attendance-report","h":false},{"l":"Attendance Report Summary","p":"/hr/attendance/attendance-report-summary","h":false},{"l":"Workforce Attendance Summary Report","p":"/hr/attendance/workforce-attendance-summary-report","h":false},{"l":"Employee Job Card Report","p":"/hr/attendance/employee-job-card-report","h":false},{"l":"Monthly Attendance Report","p":"/hr/attendance/monthly-attendance-report","h":false},{"l":"Attendance Mismatch Summary","p":"/hr/attendance/attendance-mismatch-summary","h":false},{"l":"Meal Report","p":"/hr/meal-report","h":false}]},{"l":"Follow Up Management","p":"/hr/follow-up","h":false,"c":[{"l":"Daily Absent Follow-up","p":"/hr/follow-up/daily-absent-follow-up","h":false},{"l":"Daily Absent Follow-up Manage","p":"/hr/follow-up/daily-absent-follow-up-manage","h":false}]},{"l":"Holiday Management","p":"/hr/holiday","h":false},{"l":"Holiday Duty Requisitions","p":"/hr/holiday-duty-requisitions","h":false},{"l":"OT Requisition","p":"/hr/ot-requisition","h":false},{"l":"OT Policy","p":"/hr/ot-policy","h":false},{"l":"Leave Management","p":"/hr/leave","h":false,"c":[{"l":"Leave Application","p":"/hr/leave/application","h":false},{"l":"My Leave","p":"/hr/leave/my-leave","h":false},{"l":"Leave Head Setup","p":"/hr/leave/head-setup","h":false},{"l":"Leave Policy Config","p":"/hr/leave/policy-config","h":false},{"l":"Leave Policy Bulk Assignment","p":"/hr/leave/assignment","h":false},{"l":"Leave Policy Assigned Employees","p":"/hr/leave/policy-assigned-employees","h":false},{"l":"Leave Approval Report","p":"/hr/leave/reports/leave-application-approval-report","h":false},{"l":"Leave Vs Absent Report","p":"/hr/leave/reports/leave-vs-absent-analysis-report","h":false}]},{"l":"Payroll Manage","p":"/hr/payroll-manage","h":false,"c":[{"l":"Payroll Dashboard","p":"/hr/payroll-dashboard","h":false},{"l":"Attendance Summary","p":"/hr/attendance-summary","h":false},{"l":"Manual Attendance Summary","p":"/hr/attendance-summary-manual","h":false},{"l":"Attendance Summary Report","p":"/hr/attendance-summary-report","h":false},{"l":"Salary Sheet","p":"/hr/salary-sheet-view","h":false},{"l":"Final Salary Sheet","p":"/hr/salary-sheet-final","h":false},{"l":"Negative Salary Balance","p":"/hr/negative-salary-balance","h":false},{"l":"Salary Disbursement","p":"/hr/salary-disbursement","h":false},{"l":"Salary Payment","p":"/hr/salary-payment","h":false},{"l":"Others Deduction","p":"/hr/others-deduction","h":false},{"l":"Salary Sheet Summary","p":"/hr/salary-sheet-summary","h":false},{"l":"Salary Sheet Summary Report","p":"/hr/salary-sheet-summary-report","h":false},{"l":"Monthly Salary Summary Report","p":"/hr/monthly-salary-summary-report","h":false},{"l":"CF & AIT Report","p":"/hr/cf-ait-report","h":false}]},{"l":"Employee TA/DA","p":"/hr/employee-ta-da","h":false},{"l":"Loan Management","p":"/hr/loan-management","h":false,"c":[{"l":"Loans","p":"/hr/loans","h":false},{"l":"My Loans","p":"/hr/loans/my","h":false},{"l":"Payment Ledger Report","p":"/hr/loans/report","h":false}]},{"l":"Contributory Fund Management","p":"/hr/cf-management","h":false,"c":[{"l":"Employee CF Status","p":"/hr/cf-management/employee-status","h":false},{"l":"Contribution History","p":"/hr/cf-management/employee-status/:employeeUserId","h":true},{"l":"Self Contributory Fund","p":"/hr/cf-management/self-contribution-history","h":false}]},{"l":"Contributory Fund Policy","p":"/hr/cf-policy","h":false},{"l":"Letter Management","p":"/hr/letter-management","h":false,"c":[{"l":"Letters","p":"/hr/letter","h":false},{"l":"Letter Types","p":"/hr/letter-types","h":false},{"l":"Letter Templates","p":"/hr/letter-templates","h":false}]},{"l":"Company Assets Category","p":"/hr/company-assets-category","h":false},{"l":"Accommodation Management","p":"/hr/accommodation-location","h":false,"c":[{"l":"Accommodation Location","p":"/hr/accommodation-location","h":false},{"l":"Accommodation Request","p":"/hr/accommodation-request","h":false}]},{"l":"Employee Education Report","p":"/hr/employee-education-report","h":false},{"l":"Configuration","p":"/hr","h":false,"c":[{"l":"Salary Grade","p":"/hr/salary-grade","h":false},{"l":"Salary Structure","p":"/hr/salary-structure","h":false},{"l":"Assign Salary Structure","p":"/hr/salary-structure-assign","h":false},{"l":"Employee Salary Breakdown","p":"/hr/employee-salary-breakdown","h":false},{"l":"Notice Management","p":"/hr/notice","h":false,"c":[{"l":"Notice Category","p":"/hr/notice-category","h":false},{"l":"Notice","p":"/hr/notice","h":false}]},{"l":"Designation Management","p":"/hr/designation-management","h":false,"c":[{"l":"Designation Level","p":"/hr/designation-level","h":false},{"l":"Designation","p":"/hr/designation","h":false}]},{"l":"Employee Type","p":"/hr/employee-type","h":false},{"l":"Contract Type","p":"/hr/contract-type","h":false},{"l":"Agreement Templates","p":"/hr/agreement-template","h":false},{"l":"Employee Agreements","p":"/hr/employee-agreement","h":false},{"l":"Occupation","p":"/hr/occupation","h":false},{"l":"Skill Management","p":"/hr/skill-management","h":false,"c":[{"l":"Skill Categories","p":"/hr/skill-category","h":false},{"l":"Skills","p":"/hr/skill","h":false}]}]},{"l":"Approval Chain","p":"/hr/approval-chain","h":false,"c":[{"l":"Approvals","p":"/hr/approvals","h":false},{"l":"Approval Chain Assignment","p":"/hr/approval-assignment","h":false}]},{"l":"Meeting Management","p":"/hr/meeting","h":false}]},{"l":"Settings","p":"/settings","h":false,"c":[{"l":"Service Pause","p":"/settings/service-pause","h":false},{"l":"Service Pause (Self)","p":"/settings/service-pause/self","h":false},{"l":"Job Monitor","p":"/settings/job-monitor","h":false},{"l":"Access Control","p":"/settings/access","h":false,"c":[{"l":"Roles","p":"/settings/access/roles","h":false},{"l":"Role permissions","p":"/settings/access/roles/:id","h":true},{"l":"Bulk assign role","p":"/settings/access/bulk-assign","h":false},{"l":"User roles","p":"/settings/access/user-roles","h":false},{"l":"Menus & items","p":"/settings/access/catalog","h":false},{"l":"Access audit","p":"/settings/access/audit","h":false}]},{"l":"Audit Log","p":"/settings/audit-log","h":false}]}];
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const leaves=l=>l.reduce((a,m)=>a+(m.c?leaves(m.c):1),0);
+const groups=l=>l.reduce((a,m)=>a+(m.c?1+groups(m.c):0),0);
+const depth=l=>Math.max(...l.map(m=>m.c?1+depth(m.c):1));
+document.getElementById('stats').innerHTML=[[DATA.length,'top-level menus'],[groups(DATA),'menu groups'],[leaves(DATA),'pages'],[depth(DATA),'levels deep']].map(([v,k])=>`<div><b>${v}</b><span>${k}</span></div>`).join('');
+
+const node=m=>m.c
+ ?`<li><details open><summary><span class="l">${esc(m.l)}</span><span class="n">${leaves(m.c)}</span></summary><ul>${m.c.map(node).join('')}</ul></details></li>`
+ :`<li class="leaf" data-k="${esc((m.l+' '+(m.p||'')).toLowerCase())}"><span class="l">${esc(m.l)}</span><code>${esc(m.p||'')}</code>${m.h?'<span class="tag">hidden</span>':''}</li>`;
+const tree=document.getElementById('tree');
+tree.innerHTML=`<ul>${DATA.map(node).join('')}</ul><div id="empty" class="gone">No menu matches.</div>`;
+
+// highlight + filter
+const labels=[...tree.querySelectorAll('.leaf')].map(li=>({li,el:li.querySelector('.l'),t:li.querySelector('.l').textContent}));
+const sums=[...tree.querySelectorAll("summary>.l")].map(el=>({el,t:el.textContent}));
+const hl=(t,q)=>{if(!q)return esc(t);const i=t.toLowerCase().indexOf(q);return i<0?esc(t):esc(t.slice(0,i))+'<mark>'+esc(t.slice(i,i+q.length))+'</mark>'+esc(t.slice(i+q.length))};
+document.getElementById('q').addEventListener('input',e=>{
+ const q=e.target.value.trim().toLowerCase();
+ for(const g of sums)g.el.innerHTML=hl(g.t,q);
+ for(const x of labels){x.el.innerHTML=hl(x.t,q);x.li.classList.toggle('gone',!!q&&!x.li.dataset.k.includes(q));}
+ // a group stays when its own name matches (show all its children) or a child matches
+ for(const d of [...tree.querySelectorAll('details')].reverse()){
+  const own=!!q&&d.querySelector(':scope>summary>.l').textContent.toLowerCase().includes(q);
+  if(own)d.querySelectorAll('.gone').forEach(n=>n.classList.remove('gone'));
+  const any=!q||own||d.querySelector(':scope>ul>li:not(.gone)');
+  d.parentElement.classList.toggle('gone',!any);
+  if(q&&any)d.open=true;
+ }
+ document.getElementById('empty').classList.toggle('gone',!q||!!tree.querySelector('#tree>ul>li:not(.gone)'));
+});
+const all=o=>tree.querySelectorAll('details').forEach(d=>d.open=o);
+document.getElementById('open').onclick=()=>all(true);
+document.getElementById('shut').onclick=()=>all(false);
+const txt=(l,d=0)=>l.map(m=>'  '.repeat(d)+(m.c?'▸ ':'- ')+m.l+(m.p&&!m.c?'  '+m.p:'')+(m.h?'  (hidden)':'')+(m.c?'\n'+txt(m.c,d+1):'')).join('\n');
+document.getElementById('copy').onclick=async e=>{
+ try{await navigator.clipboard.writeText(txt(DATA));e.target.textContent='Copied';}catch{e.target.textContent='Copy blocked';}
+ setTimeout(()=>e.target.textContent='Copy as text',1500);
+};
+}
+</script>
+</body>
+</html>
