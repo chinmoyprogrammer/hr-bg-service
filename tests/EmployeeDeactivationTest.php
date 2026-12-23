@@ -11,7 +11,7 @@ use Illuminate\Support\Facades\Queue;
 class EmployeeDeactivationTest extends TestCase
 {
     /** ZKBio employees: emp_code => id. 77 is the id of somebody whose code is 9001. */
-    private array $device = ['2611022' => 1278, '2356' => 576, '0105' => 11, '9001' => 77];
+    private array $device = ['2611022' => 1278, '2356' => 576, '0105' => 11, '9001' => 77, '2607030' => 1142, '2607020' => 1130];
     private array $resigned = ['1090'];
     private array $refuse = [];
     private array $posted = [];
@@ -54,6 +54,20 @@ class EmployeeDeactivationTest extends TestCase
         $this->refuse = [1278];
         $this->assertFalse(deactivateEmployeeFromDevice('2611022'));
         $this->assertCount(4, $this->posted); // a refusal is not repeated
+    }
+
+    /** 2607020 is one person's new code and another's old code; the old code decides. */
+    public function testOldCodeWinsOverAnotherPersonsNewCode(): void
+    {
+        $this->assertTrue(deactivateEmployeeFromDevice('2607020', 2607030));
+        $this->assertTrue(deactivateEmployeeFromDevice('2608006', 2607020));
+        $this->assertSame([1142, 1130], $this->posted);
+
+        // once resigned there, a repeat must not fall through to the other person
+        unset($this->device['2607030']);
+        $this->resigned[] = '2607030';
+        $this->assertTrue(deactivateEmployeeFromDevice('2607020', 2607030));
+        $this->assertCount(2, $this->posted);
     }
 
     public function testRefusalKeepsOneOpenAndDoesNotStopTheRest(): void
