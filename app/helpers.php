@@ -8,6 +8,124 @@ use Illuminate\Support\Facades\Log;
 
 
 
+// get device token
+if (!function_exists('getDeviceToken'))
+{
+    function getDeviceToken()
+    {
+            // Authenticate with ZKBio to get JWT token
+            $device_user_name = env('DEVICE_USER_NAME');
+            $device_password = env('DEVICE_PASSWORD');
+            $jwt_api_url = env('JWT_API_URL');
+            
+
+            $tokenResponse = Http::timeout(30)
+                ->withOptions(['verify' => false])
+                ->post($jwt_api_url, [
+                    'username' => $device_user_name,
+                    'password' => $device_password
+                ]);
+
+            if (!$tokenResponse->successful()) {
+                Log::error('EmployeeDeactivation: Failed to get JWT token from ZKBio.', ['response' => $tokenResponse->body()]);
+                return;
+            }
+
+            $token = (string) $tokenResponse->json('token');
+            if ($token === '') {
+                Log::error('EmployeeDeactivation: JWT token missing from ZKBio response.', ['response' => $tokenResponse->body()]);
+                return;
+            }
+            return $token;
+    }
+}
+
+// deactivate employee from device through API
+if (!function_exists('deactivateEmployeeFromDevice'))
+{
+    /**
+     * Resign an employee on ZKBio. The resign API wants ZKBio's own employee id, never our emp_code
+     * (an old emp_code is often another person's ZKBio id), so the id is looked up by exact code first.
+     *
+     * true  = nothing left to do: resigned now, already resigned there, or not on the device.
+     * false = failed (logged), try again later. Never throws.
+     * The same function is in hr-admin-backend, hr-bg-service and mbw-hr-attendance-processing-bg-service.
+     */
+    function deactivateEmployeeFromDevice($empCode, $empCodeOld = null, ?string $resignDate = null, int $resignType = 1, string $reason = '', ?string $token = null): bool
+    {
+        $old = (int) $empCodeOld;
+        // new code, old code, old code as the device stores the short ones (105 => 0105)
+        $codes = array_values(array_unique(array_filter([
+            trim((string) $empCode),
+            $old ? (string) $old : '',
+            $old ? str_pad((string) $old, 4, '0', STR_PAD_LEFT) : '',
+        ])));
+        $context = ['emp_codes' => $codes];
+
+        try {
+            $resignUrl = trim((string) env('RESIGN_API_URL', ''));
+            $employeesUrl = trim((string) env('DEVICE_EMPLOYEE_API_URL', '')) ?: preg_replace('#/resigns/?$#', '/employees/', $resignUrl);
+            if (!$codes || $resignUrl === '' || $employeesUrl === $resignUrl) {
+                Log::error('EmployeeDeactivation: no employee code, or RESIGN_API_URL / DEVICE_EMPLOYEE_API_URL not usable.', $context);
+                return false;
+            }
+            $token = $token ?: getDeviceToken();
+            if (!$token) {
+                return false; // logged in getDeviceToken()
+            }
+
+            // a refusal (4xx) is final, only a dead connection or a 5xx is tried again
+            $http = fn () => Http::timeout(30)
+                ->retry(3, 2000, fn ($e) => !($e instanceof \Illuminate\Http\Client\RequestException) || $e->response->serverError(), false)
+                ->withHeaders(['Authorization' => 'JWT ' . $token])
+                ->withOptions(['verify' => false]);
+            $find = function (string $url, string $code, string $codePath) use ($http) {
+                $rows = $http()->get($url, ['emp_code' => $code])->throw()->json('data');
+                if (!is_array($rows)) {
+                    throw new \RuntimeException("unexpected answer from {$url}");
+                }
+                // exact match only: never trust the server-side filter with somebody's resignation
+                return collect($rows)->first(fn ($row) => (string) data_get($row, $codePath) === $code);
+            };
+
+            $deviceId = null;
+            foreach ($codes as $code) {
+                if ($deviceId = (int) data_get($find($employeesUrl, $code, 'emp_code'), 'id')) {
+                    break;
+                }
+            }
+            if (!$deviceId) {
+                // ZKBio leaves resigned employees out of /employees/
+                foreach ($codes as $code) {
+                    if ($find($resignUrl, $code, 'employee.emp_code')) {
+                        Log::info('EmployeeDeactivation: already resigned in ZKBio.', $context);
+                        return true;
+                    }
+                }
+                Log::warning('EmployeeDeactivation: employee is not in ZKBio, nothing to deactivate.', $context);
+                return true;
+            }
+
+            $response = $http()->post($resignUrl, [
+                'employee' => $deviceId,
+                'disableatt' => true,
+                'resign_type' => $resignType,
+                'resign_date' => $resignDate ?? date('Y-m-d'),
+                'reason' => $reason,
+            ]);
+            $context += ['device_employee_id' => $deviceId, 'http' => $response->status(), 'response' => $response->body()];
+            if ($response->successful()) {
+                Log::info('EmployeeDeactivation: Successfully deactivated employee in ZKBio.', $context);
+                return true;
+            }
+            Log::error('EmployeeDeactivation: Failed to deactivate employee in ZKBio.', $context);
+        } catch (\Throwable $e) {
+            Log::error('EmployeeDeactivation: ZKBio call failed.', $context + ['error' => $e->getMessage()]);
+        }
+        return false;
+    }
+}
+
 if (!function_exists('api_success')) {
     function api_success($data = null, $message = 'Success', $code = 200, $meta = [],$requestId = null) {
         return ApiResponse::success($data, $message, $code, $meta,$requestId );
