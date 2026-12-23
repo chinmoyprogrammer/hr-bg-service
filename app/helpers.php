@@ -54,11 +54,12 @@ if (!function_exists('deactivateEmployeeFromDevice'))
     function deactivateEmployeeFromDevice($empCode, $empCodeOld = null, ?string $resignDate = null, int $resignType = 1, string $reason = '', ?string $token = null): bool
     {
         $old = (int) $empCodeOld;
-        // new code, old code, old code as the device stores the short ones (105 => 0105)
+        // the device knows people by the old code (short ones stored as 0105), so it goes first:
+        // a new code can be another person's old code (2607020 is the old code of 2608006)
         $codes = array_values(array_unique(array_filter([
-            trim((string) $empCode),
             $old ? (string) $old : '',
             $old ? str_pad((string) $old, 4, '0', STR_PAD_LEFT) : '',
+            trim((string) $empCode),
         ])));
         $context = ['emp_codes' => $codes];
 
@@ -93,15 +94,13 @@ if (!function_exists('deactivateEmployeeFromDevice'))
                 if ($deviceId = (int) data_get($find($employeesUrl, $code, 'emp_code'), 'id')) {
                     break;
                 }
+                // ZKBio leaves resigned employees out of /employees/; stop here, the next code may be another person
+                if ($find($resignUrl, $code, 'employee.emp_code')) {
+                    Log::info('EmployeeDeactivation: already resigned in ZKBio.', $context);
+                    return true;
+                }
             }
             if (!$deviceId) {
-                // ZKBio leaves resigned employees out of /employees/
-                foreach ($codes as $code) {
-                    if ($find($resignUrl, $code, 'employee.emp_code')) {
-                        Log::info('EmployeeDeactivation: already resigned in ZKBio.', $context);
-                        return true;
-                    }
-                }
                 Log::warning('EmployeeDeactivation: employee is not in ZKBio, nothing to deactivate.', $context);
                 return true;
             }
