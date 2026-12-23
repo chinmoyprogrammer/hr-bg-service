@@ -209,7 +209,7 @@ class InsertWeekendHolidaysJob extends Job implements ShouldQueue
             ->select(['id', 'title', 'day_month_collection'])
             ->whereNotNull('day_month_collection')
             ->whereRaw('TRIM(day_month_collection) <> ""')
-            ->where('status', 1)
+            ->whereNull('deleted_at') // not by status: a year's lists are saved with status 0 before the year starts
             ->where('for_year', $year)
             ->get();
 
