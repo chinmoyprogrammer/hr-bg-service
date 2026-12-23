@@ -253,7 +253,7 @@ if (!function_exists('pushNotificationToRabbitMQ'))
         }
 
         $ids = array_values(array_unique(array_map(function($v){
-            if (is_numeric($v)) { return (string) ((int) $v); }
+            if (is_numeric($v)) { return (int) $v; } // int: notification-backend finds only int ids, else it sends to everyone
             return trim((string) $v);
         }, $ids)));
 
