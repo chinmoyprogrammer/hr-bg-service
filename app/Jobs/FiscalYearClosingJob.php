@@ -184,6 +184,7 @@ class FiscalYearClosingJob extends Job implements ShouldQueue
             'year'             => (int) $runDate->format('Y'),
             'date'             => $runDate->toDateString(),
             'is_paid'          => 0,
+            'accounts_status'  => 0, // waits until HR sends it to Accounts (Leave Encashment & Forward page)
             'created_user_id'  => $userId,
             'created_at'       => $now,
             'child_data_identifier_key_incoming' => $key,
