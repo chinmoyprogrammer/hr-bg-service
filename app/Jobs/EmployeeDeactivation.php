@@ -5,6 +5,7 @@ namespace App\Jobs;
 use App\Models\EmployeeOfficialInformation;
 use App\Models\SeparationApplication;
 use App\Models\User;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Carbon\Carbon;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -49,7 +50,8 @@ class EmployeeDeactivation extends Job implements ShouldQueue
             $applications = SeparationApplication::where('status', 'Approved')
                 ->where('effective_date', '<=', $deactivateDate)
                 ->where('employee_status_updated', 0)
-                ->get();
+                ->get()
+                ->filter(fn ($application) => $this->lastDayOver($application, $deactivateDate));
 
             if ($applications->isEmpty()) {
                 Log::info('EmployeeDeactivation: No approved separation applications found for today.');
@@ -102,6 +104,33 @@ class EmployeeDeactivation extends Job implements ShouldQueue
     }
     
     /**
+     * "After checkout" works the effective date: this job runs at 00:00, so it waits for the next day, and one more
+     * when that day's shift is overnight (checkout next morning). Normally the attendance worker has deactivated them
+     * at the checkout already; this is for those who did not punch. Other action types: due on the effective date.
+     */
+    private function lastDayOver(SeparationApplication $application, string $date): bool
+    {
+        if ($application->action_type !== 'after_checkout') {
+            return true;
+        }
+        $lastDay = $application->effective_date->format('Y-m-d');
+        // same shift as the attendance worker uses: that day's roster, else the employee's own shift
+        $shiftId = DB::table('roster_assignments as ra')
+            ->join('rosters as r', 'r.id', '=', 'ra.roster_id')
+            ->where('ra.employee_user_id', $application->employee_user_id)
+            ->where('ra.from_date', $lastDay)
+            ->whereNull('ra.deleted_at')
+            ->whereNull('r.deleted_by')
+            ->whereNull('r.deleted_at')
+            ->value('ra.shift_id')
+            ?: EmployeeOfficialInformation::where('employee_user_id', $application->employee_user_id)->value('actual_shift_id');
+        if ($shiftId && DB::table('shifts')->where('id', $shiftId)->value('is_overnight')) {
+            $lastDay = Carbon::parse($lastDay)->addDay()->toDateString();
+        }
+        return $lastDay < $date;
+    }
+
+    /**
      * Approve in the old ERP (/apiResign/approve) the resignations hr-admin created there as pending at final
      * approval (old_erp_resign_synced = 0), once the effective date is reached. Actor = the final HR approver
      * (updated_user_id at approval). A failure is logged and retried on the next run.
@@ -115,7 +144,8 @@ class EmployeeDeactivation extends Job implements ShouldQueue
             ->where('old_erp_resign_synced', 0)
             ->whereNotNull('old_erp_resign_id')
             ->where('effective_date', '<=', $date)
-            ->get();
+            ->get()
+            ->filter(fn ($row) => $this->lastDayOver($row, $date));
 
         foreach ($rows as $row) {
             $this->subject = "separation {$row->id}";
