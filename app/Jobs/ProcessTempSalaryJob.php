@@ -235,8 +235,12 @@ class ProcessTempSalaryJob extends Job implements ShouldQueue
         if (isset($payload['employeeIds']) && count($payload['employeeIds']) > 0) {
             $userQuery->whereIn('id', $payload['employeeIds']);
         }
+        $rejoinGapsByUser = DB::table('rejoin_applications')->whereNotNull('activated_at')->whereNull('deleted_at')
+            ->where('rejoin_date', '>', date('Y-m-01', strtotime($payload['salary_calculate_month_year'])))
+            ->where('last_working_day', '<', date('Y-m-t', strtotime($payload['salary_calculate_month_year'])))
+            ->get(['employee_user_id', 'last_working_day', 'rejoin_date'])->groupBy('employee_user_id');
         $userQuery->lazy()
-            ->each(function ($user) use (&$PayrollPreSalarySheetDeduction, &$PayrollSalaryAdvanceLoanNOtherInstallment, &$PayrollSalarySheetHeadsTemp, $payload, &$EmployeePfContribution, &$PayrollSalarySheetTemp, &$PayrollAttendanceSummaryValues,$meal_rate, $summaryByUser, $manualMealUsers, $dueLoanRowsByUser, $pausedPrKeys, $othersDeductionsByUser, $negativeCarryByUser, $unitByUser) {
+            ->each(function ($user) use ($rejoinGapsByUser, &$PayrollPreSalarySheetDeduction, &$PayrollSalaryAdvanceLoanNOtherInstallment, &$PayrollSalarySheetHeadsTemp, $payload, &$EmployeePfContribution, &$PayrollSalarySheetTemp, &$PayrollAttendanceSummaryValues,$meal_rate, $summaryByUser, $manualMealUsers, $dueLoanRowsByUser, $pausedPrKeys, $othersDeductionsByUser, $negativeCarryByUser, $unitByUser) {
                 $total_earning = $total_deductable = $net_salary_payable = 0;
                 $generateMonth = date('n', strtotime($payload['salary_calculate_month_year']));
                 $generateYear  = date('Y', strtotime($payload['salary_calculate_month_year']));
@@ -611,6 +615,12 @@ class ProcessTempSalaryJob extends Job implements ShouldQueue
                 $daysEmployed = ($pfJoining && $pfJoining > $pfMonthStart)
                     ? (int) date('t', strtotime($pfMonthStart)) - (int) date('j', strtotime($pfJoining)) + 1
                     : (int) date('t', strtotime($pfMonthStart));
+                // a rejoined employee: without the days between the last working day and the rejoin
+                foreach ($rejoinGapsByUser[$user->id] ?? [] as $gap) {
+                    $gapFrom = max($gap->last_working_day, date('Y-m-d', strtotime("$pfMonthStart -1 day")));
+                    $gapTo = min($gap->rejoin_date, date('Y-m-d', strtotime("$pfMonthStart +1 month")));
+                    $daysEmployed -= max(0, (int) round((strtotime($gapTo) - strtotime($gapFrom)) / 86400) - 1);
+                }
                 // no PF from the month after the employee turns the policy's deduction_age (users.date_of_birth;
                 // the birthday month still pays). Blank/0 age or no birth date = no age limit.
                 $pfDeductionAge = (int) ($user->hasOfficialInformation->employeePfPolicy?->deduction_age ?? 0);
