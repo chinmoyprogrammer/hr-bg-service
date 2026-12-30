@@ -2,6 +2,7 @@
 
 namespace App\Jobs;
 
+use App\Services\MealSettingChanges;
 use App\Support\RunTracker;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Support\Facades\DB;
@@ -11,6 +12,7 @@ use Illuminate\Support\Facades\Log;
  * Moves employees of CONFIRMED (HR 2nd approval) Periodic transfers once effective_date arrives
  * (task-scheduler fires it at 00:00). Mirrors hr-admin-backend
  * EmployeeTransferRequestController::applyTransfer().
+ * Meal settings planned for the date start in the same run (MealSettingChanges).
  */
 class EmployeeTransferApplyJob extends Job implements ShouldQueue
 {
@@ -106,7 +108,16 @@ class EmployeeTransferApplyJob extends Job implements ShouldQueue
         // No expect_metric for this one: most days nothing is due, so 0 is normal
         RunTracker::metric('applied', $done);
         RunTracker::metric('due', $transfers->count());
-        if ($done) {
+
+        try {
+            $meals = MealSettingChanges::apply($date);
+        } catch (\Throwable $e) { // its table may be missing: the transfers above are done either way
+            $meals = 0;
+            Log::error('EmployeeTransferApplyJob: meal settings not applied', ['error' => $e->getMessage()]);
+        }
+        RunTracker::metric('meal_settings', $meals);
+
+        if ($done || $meals) {
             regenerateEmployeeCache();
         }
     }
