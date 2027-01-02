@@ -39,7 +39,7 @@ class YearSetupCheckJob extends Job implements ShouldQueue
             ->join('users as u', 'u.id', '=', 'e.employee_user_id')
             ->where('u.status', 1)->whereNull('u.deleted_at')->whereNull('e.deleted_at')
             ->orderBy('e.emp_code')
-            ->get(['e.employee_user_id as id', 'e.emp_code', 'e.employee_type_id', 'e.joining_date', 'e.provisioner_days'])
+            ->get(['e.employee_user_id as id', 'e.emp_code', 'e.employee_type_id', 'e.joining_date', 'e.provisioner_days', 'e.leave_policy_id'])
             ->keyBy('id');
 
         $given = 0;
@@ -77,7 +77,7 @@ class YearSetupCheckJob extends Job implements ShouldQueue
     {
         $have = DB::table('employee_leave_balances')->where('fiscal_year', $year)->distinct()->pluck('employee_user_id')->flip();
         $missing = $employees->filter(fn ($e) => !isset($have[$e->id])
-            && ($e->employee_type_id != self::REGULAR || $this->leaveStart($e) <= "$year-01-01")); // later start: prorated days, HR assigns them
+            && (!$this->regular($e) || $this->leaveStart($e) <= "$year-01-01")); // later start: prorated days, HR assigns them
         if ($missing->isEmpty()) {
             return 0;
         }
@@ -95,13 +95,20 @@ class YearSetupCheckJob extends Job implements ShouldQueue
             ->get(['employee_user_id', 'leave_head_id'])->groupBy('employee_user_id');
         return $employees->filter(function ($e) use ($heads, $date) {
             $mine = $heads->get($e->id, collect())->pluck('leave_head_id');
-            return $mine->isEmpty() || ($e->employee_type_id == self::REGULAR && $this->leaveStart($e) <= $date && $mine->diff(self::NOT_YEARLY_LEAVE)->isEmpty());
+            return $mine->isEmpty() || ($this->regular($e) && $this->leaveStart($e) <= $date && $mine->diff(self::NOT_YEARLY_LEAVE)->isEmpty());
         });
+    }
+
+    // SSD policies: every type gets leave as a regular, from the joining date
+    private function regular(object $e): bool
+    {
+        return $e->employee_type_id == self::REGULAR || leavePolicyIgnoresType($e->leave_policy_id);
     }
 
     private function leaveStart(object $e): string
     {
-        return $e->joining_date ? date('Y-m-d', strtotime("$e->joining_date +" . (int) $e->provisioner_days . ' days')) : '';
+        $probation = leavePolicyIgnoresType($e->leave_policy_id) ? 0 : (int) $e->provisioner_days;
+        return $e->joining_date ? date('Y-m-d', strtotime("$e->joining_date +$probation days")) : '';
     }
 
     // dates of the year's holiday lists, as InsertWeekendHolidaysJob reads them

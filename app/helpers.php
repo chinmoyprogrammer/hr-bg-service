@@ -470,3 +470,13 @@ if (!function_exists('old_erp_sync_enabled'))
             ->value('value') !== '0';
     }
 }
+
+//... SSD-Security (2) and SSD-Driver (3): the employee type and probation have no effect, every employee gets leave
+//... as a regular does, from the joining date (HR, 2027-01-02). hr-admin-backend app/helpers.php has the same list
+// ponytail: policy ids fixed in code; add a leave_policies column and a policy form checkbox if HR makes more such policies
+if (!function_exists('leavePolicyIgnoresType')) {
+    function leavePolicyIgnoresType($leavePolicyId): bool
+    {
+        return in_array((int) $leavePolicyId, [2, 3], true);
+    }
+}

@@ -56,17 +56,16 @@ class FiscalYearClosingJob extends Job implements ShouldQueue
             foreach ($employees as $employee) {
                 $details = optional($employee->hasLeavePolicy)->hasDetail ?? collect();
                 // paid leave only for regular staff whose leave start (joining + provisioner days) is on/before 1 Jan;
-                // a later start or other type keeps unpaid only until ConfirmProvisionalEmployeesJob confirms them, the next closing, or HR assigns it
+                // a later start or other type keeps unpaid only until ConfirmProvisionalEmployeesJob confirms them, the next closing, or HR assigns it.
+                // SSD policies: every type is regular here and the leave starts on the joining date
+                $anyType = leavePolicyIgnoresType($employee->leave_policy_id);
                 $startsLater = $employee->joining_date
-                    && Carbon::parse($employee->joining_date)->addDays((int) $employee->provisioner_days)->gt(Carbon::create($newYear, 1, 1));
-                if ($employee->employee_type_id != 69 || $startsLater) { // 69 = regular
+                    && Carbon::parse($employee->joining_date)->addDays($anyType ? 0 : (int) $employee->provisioner_days)->gt(Carbon::create($newYear, 1, 1));
+                $isRegular = ($employee->employee_type_id == 69 || $anyType) && !$startsLater; // 69 = regular
+                if (!$isRegular) {
                     // zero-day unpaid row only, even when the policy has no unpaid line (hr-admin gives them the same)
                     $details = collect([(object) ['leave_head_id' => 6, 'days' => 0, 'carry_forward' => 0, 'carry_forward_limit' => 0]]); // 6 = unpaid leave
                 }
-                if ($details->isEmpty()) {
-                    continue;
-                }
-
                 foreach ($details as $detail) {
                     $achievedThisYear = $detail->days ? (float) $detail->days : 0;
 
@@ -98,13 +97,89 @@ class FiscalYearClosingJob extends Job implements ShouldQueue
                         DB::table('employee_leave_balances')->insert($newBalanceData);
                     }
 
-                    $isRegular = $employee->employee_type_id == 69 && !$startsLater;
                     if ($isRegular && isset($activeUsers[$employee->employee_user_id])) {
                         $this->encashAboveLimit($employee, $detail, $previousYear, $runDate, $userId);
                     }
                 }
+                // after the policy rows: a policy with CPL days must not find an empty CPL row made here. Every type: anyone can earn CPL
+                $this->forwardCpl($employee, $previousYear, $newYear, $newYearValidUntil, $userId);
             }
         });
+    }
+
+    /**
+     * Open CPL days of last year that are still valid on 1 January move to this year's CPL row: leave apply and approve
+     * read the row of the leave's year, so on last year's row they could only be encashed. The days' achieve log rows
+     * point to the new row too, because expiry, encashment and recalculation take a day off the row it points to.
+     * Days that last year's CPL leaves waiting for approval will take stay where they are. leave_carry_forwards records it.
+     * Runs again without effect: moved days are no longer on last year's row.
+     */
+    private function forwardCpl($employee, int $year, int $newYear, string $validUntil, $userId): void
+    {
+        $days = DB::table('employee_leave_achieve_log as l')
+            ->join('employee_leave_balances as b', 'b.id', '=', 'l.employee_leave_balance_id')
+            ->where('l.employee_user_id', $employee->employee_user_id)
+            ->where('l.leave_head_id', 5)
+            ->where('l.leave_final_destination', 0) // open
+            ->where('l.validity_date', '>=', "$newYear-01-01") // older ones are expired by CplExpiryJob tonight
+            ->whereNull('l.deleted_at')
+            ->where('b.fiscal_year', $year)
+            ->whereNull('b.deleted_at')
+            ->orderBy('l.validity_date')->orderBy('l.earned_date')->orderBy('l.id') // the order leave approval takes them in
+            ->lockForUpdate()
+            ->get(['l.id', 'l.employee_leave_balance_id', 'l.leave_count']);
+        $pending = (float) DB::table('leave_applications')
+            ->where('employee_user_id', $employee->employee_user_id)
+            ->where('leave_head_id', 5)
+            ->where('approval_status', 3)
+            ->whereBetween('leave_from', ["$year-01-01", "$year-12-31 23:59:59"])
+            ->whereNull('deleted_at')->whereNull('deleted_by')
+            ->sum('applied_days');
+        // ponytail: whole days are kept for pending leave, so a 1-day row can keep 0.5 more than needed; split the row if that matters
+        while ($pending > 0 && $days->isNotEmpty()) {
+            $pending -= (float) $days->shift()->leave_count;
+        }
+        if ($days->isEmpty()) {
+            return;
+        }
+
+        $now = date('Y-m-d H:i:s');
+        // the row leave apply looks up: current policy, this year (FiscalYearClosingJob gives it only to regular staff)
+        $targetId = DB::table('employee_leave_balances')
+            ->where('employee_user_id', $employee->employee_user_id)
+            ->where('leave_head_id', 5)
+            ->where('leave_policy_id', $employee->leave_policy_id)
+            ->where('fiscal_year', $newYear)
+            ->whereNull('deleted_at')
+            ->orderBy('id')
+            ->value('id')
+            ?? DB::table('employee_leave_balances')->insertGetId([
+                'employee_user_id' => $employee->employee_user_id, 'leave_head_id' => 5, 'leave_policy_id' => $employee->leave_policy_id,
+                'forwarded' => 0, 'achived_this_year' => 0, 'current_balance' => 0, 'used' => 0, 'encashed_balance' => 0,
+                'valid_until' => $validUntil, 'fiscal_year' => $newYear, 'created_user_id' => $userId, 'created_at' => $now,
+            ]);
+
+        foreach ($days->groupBy('employee_leave_balance_id') as $fromId => $group) {
+            $moved = round((float) $group->sum('leave_count'), 1);
+            $this->shiftCpl($fromId, ['current_balance' => -$moved], $userId, $now);
+            $this->shiftCpl($targetId, ['current_balance' => $moved, 'forwarded' => $moved], $userId, $now);
+            DB::table('leave_carry_forwards')->insert([
+                'employee_user_id' => $employee->employee_user_id, 'leave_policy_id' => $employee->leave_policy_id, 'leave_head_id' => 5,
+                'from_leave_balance_id' => $fromId, 'to_leave_balance_id' => $targetId, 'fiscal_year' => $year,
+                'carried_balance' => $moved, 'new_fiscal_year' => $newYear, 'created_user_id' => $userId, 'created_at' => $now,
+            ]);
+        }
+        DB::table('employee_leave_achieve_log')->whereIn('id', $days->pluck('id'))
+            ->update(['employee_leave_balance_id' => $targetId, 'updated_user_id' => $userId, 'updated_at' => $now]);
+    }
+
+    private function shiftCpl($balanceId, array $days, $userId, string $now): void
+    {
+        $set = ['updated_user_id' => $userId, 'updated_at' => $now];
+        foreach ($days as $column => $change) {
+            $set[$column] = DB::raw("$column + (" . (float) $change . ')');
+        }
+        DB::table('employee_leave_balances')->where('id', $balanceId)->update($set);
     }
 
     /**
